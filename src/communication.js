@@ -569,15 +569,16 @@ export class EFIGenieCommunication extends EFIGenieLog {
         return arrayBufferValue(retData, 4, `getUint32`, this.endian)[0]
     }
 
-    async burnBin(bin, service = this.#communicationService) {
+    async burnBin(bin, service = this.#communicationService, { writeTimeout = 1000, ...options } = {}) {
         const reconnect = this.connected
-        const reconnectOptions = service === this.#communicationService ? this.#options : {}
+        const reconnectOptions = { ...(service === this.#communicationService ? this.#options : {}), ...options }
         await this.disconnect()
         await this.setCommunicationService(service)
+        this.#options = { ...this.#options, ...reconnectOptions }
 
         await this.stopExecution()
         const configAddress = await this.getConfigAddress()
-        await this.writeToAddress(configAddress, bin)
+        await this.writeToAddress(configAddress, bin, 52, writeTimeout)
         await this.startExecution()
 
         this.variableMetadata.Clear()

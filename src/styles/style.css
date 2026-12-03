@@ -300,14 +300,14 @@ body {background-color: #222629; color: #eee; font-weight:bold;}
     margin-right: 8px;
 }
 
-.file-menu {
+.file-menu, .tools-menu {
     position: relative;
     display: flex;
     align-items: center;
     height: 100%;
 }
 
-.file-menu > .ui.context-menu {
+.file-menu > .ui.context-menu, .tools-menu > .ui.context-menu {
     top: 100%;
     left: 0;
     width: 220px;
@@ -315,13 +315,36 @@ body {background-color: #222629; color: #eee; font-weight:bold;}
     max-height: none;
 }
 
-.file-menu > .ui.context-menu .selectgroup {
+.file-menu > .ui.context-menu .selectgroup, .tools-menu > .ui.context-menu .selectgroup {
     padding: 5px 12px;
 }
 
-.file-menu > .ui.context-menu .selectoption {
+.file-menu > .ui.context-menu .selectoption, .tools-menu > .ui.context-menu .selectoption {
     padding: 8px 16px;
 }
+
+.firmware-flash-dialog {
+    width: min(560px, calc(100vw - 48px));
+    box-sizing: border-box;
+    padding: 24px;
+    color: #eee;
+    background: #22292e;
+    border: 1px solid #59656e;
+    border-radius: 6px;
+}
+.firmware-flash-dialog::backdrop { background: #0009; }
+.firmware-flash-dialog h2 { margin-top: 0; }
+.firmware-flash-dialog label { display: block; margin: 16px 0; }
+.firmware-flash-dialog input, .firmware-flash-dialog select {
+    display: block;
+    width: 100%;
+    margin-top: 6px;
+}
+.firmware-flash-dialog progress { width: 100%; }
+.firmware-flash-dialog .firmware-status { min-height: 3em; overflow-wrap: anywhere; }
+.firmware-flash-dialog .error { color: #ff9b91; }
+.firmware-actions { display: flex; justify-content: flex-end; gap: 12px; }
+.firmware-actions button { padding: 8px 16px; }
 
 .inputconfig {
     display: inline-block;

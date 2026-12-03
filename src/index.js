@@ -97,6 +97,7 @@ import UIGraph3D from "./JavascriptUI/UIGraph3D.js"
 import UIGraph2D from "./JavascriptUI/UIGraph2D.js"
 import UIDialog from "./JavascriptUI/UIDialog.js"
 import UIContextMenu from "./JavascriptUI/UIContextMenu.js"
+import showFirmwareFlashDialog from "./UI/FirmwareFlashDialog.js"
 
 import efigenieLogo from "./EFIGenieLogo.svg"
 
@@ -410,6 +411,19 @@ window.addEventListener(`load`, function() {
     document.querySelector(`.file-menu`).append(fileMenu)
     document.querySelector(`#btnFile`).addEventListener(`click`, () => fileMenu.show())
     fileMenu.addEventListener(`optionselect`, ({ detail }) => fileActions[detail.action]?.())
+
+    const toolsMenu = new UIContextMenu()
+    document.querySelector(`.tools-menu`).append(toolsMenu)
+    document.querySelector(`#btnTools`).addEventListener(`click`, () => {
+        const target = Pinouts[b.TargetDevice.value]
+        toolsMenu.options = [{ name: `Flash Firmware`, action: `flashFirmware`, disabled: !target?.FlashFirmware }]
+        toolsMenu.show()
+    })
+    toolsMenu.addEventListener(`optionselect`, ({ detail }) => {
+        const target = Pinouts[b.TargetDevice.value]
+        if(detail.action === `flashFirmware` && target?.FlashFirmware)
+            showFirmwareFlashDialog(target, () => Pinouts[b.TargetDevice.value])
+    })
 
     const btnConnect = document.querySelector(`#btnConnect`)
     btnConnect.addEventListener(`click`, function(){

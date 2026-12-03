@@ -4,8 +4,21 @@ const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const TerserPlugin = require('terser-webpack-plugin');
 const CompressionPlugin = require('compression-webpack-plugin');
 const zopfli = require('@gfx/zopfli');
+const ReleaseAssetPlugin = require('./build/ReleaseAssetPlugin.cjs');
+const WebAssemblyPlugin = require('./build/WebAssemblyPlugin.cjs');
 
-module.exports = (env, argv) => { return {
+module.exports = async (env, argv) => {
+    const [e78Kernel, webAssembly] = await Promise.all([
+        ReleaseAssetPlugin.download('https://github.com/FL0WL0W/KernelMPC5566', {
+            assetName: 'Kernel-E78.bin',
+            outputPath: 'kernels/Kernel-E78.bin',
+            manifestPath: 'kernels/E78.json',
+            define: 'E78_KERNEL',
+            maxSize: 0xC000
+        }),
+        WebAssemblyPlugin.prepare(__dirname)
+    ]);
+    return {
     optimization: {
         minimize: argv.mode === 'production',
         minimizer: [
@@ -143,6 +156,8 @@ module.exports = (env, argv) => { return {
         ]
     },
     plugins: [
+        e78Kernel,
+        webAssembly,
         new MiniCssExtractPlugin({
             filename: 'app.css',
         }),
@@ -160,7 +175,7 @@ module.exports = (env, argv) => { return {
                 compressionOptions: {
                     numiterations: 15,
                 },
-                test: /\.(js|css|html|svg)$/,
+                test: /\.(m?js|wasm|bin|json|css|html|svg)$/,
                 threshold: 0,
                 minRatio: 0.8,
             }),

@@ -30,6 +30,20 @@ jobs:
       - name: Install Dependencies
         run: npm install
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install CMake
+        run: python -m pip install cmake==4.0.2
+
+      - name: Cache Emscripten SDK
+        uses: actions/cache@v4
+        with:
+          path: .cache/emsdk
+          key: emsdk-${{ runner.os }}-4.0.19
+
       - name: Build Project
         run: npm run build
 
