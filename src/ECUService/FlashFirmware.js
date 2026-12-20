@@ -6,11 +6,54 @@ const equal = (a, b) => a.length === b.length && a.every((value, i) => value ===
 const hash = async data => new Uint8Array(await crypto.subtle.digest('SHA-256', data))
 const transferChunkSize = 432
 
-// The workflow uses the kernel's block map and delegates ECU commands to the
-// native service through IECUService. It does not implement an ECU protocol.
+export async function backupShadowPassword(ecu, { address, length, passwordOffset }, onPassword = () => {}) {
+    // RequestUpload reads ECU memory. Use the existing generic request binding,
+    // with compression disabled, so the transfer payload contains the raw block.
+    const request = new Uint8Array(10)
+    request[1] = 0x44
+    const view = new DataView(request.buffer)
+    view.setUint32(2, address)
+    view.setUint32(6, length)
+    await ecu.Request(0x35, request)
+    const shadow = new Uint8Array(length)
+    let received = 0, sequence = 1
+    try {
+        while(received < shadow.length) {
+            const { payload } = await ecu.Request(0x36, [sequence])
+            if(payload.length < 2 || payload[0] !== sequence || payload.length - 1 > shadow.length - received)
+                throw new Error('Invalid shadow block transfer; flashing stopped')
+            shadow.set(payload.subarray(1), received)
+            received += payload.length - 1
+            sequence = (sequence + 1) & 255
+        }
+    } catch(error) {
+        await ecu.RequestTransferExit().catch(() => {})
+        throw error
+    }
+    await ecu.RequestTransferExit()
+    const bytes = shadow.subarray(passwordOffset, passwordOffset + 8)
+    if(bytes.length !== 8) throw new Error('Incomplete shadow password read; flashing stopped')
+    const password = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('').toUpperCase()
+    // Show the recovery value even if browser storage fails, so it can be copied.
+    onPassword(password)
+    try {
+        const passwords = JSON.parse(localStorage.getItem('ShadowPasswords') ?? '[]')
+        if(!Array.isArray(passwords)) throw new Error('ShadowPasswords is not an array')
+        if(!passwords.some(saved => typeof saved === 'string' && saved.replace(/^0x/i, '').toUpperCase() === password)) {
+            passwords.push(password)
+            localStorage.setItem('ShadowPasswords', JSON.stringify(passwords))
+        }
+    } catch(error) {
+        throw new Error(`Unable to save shadow password; flashing stopped: ${error.message}`, { cause: error })
+    }
+    return password
+}
+
+// The workflow uses the kernel's block map and delegates requests to the native
+// service through IECUService.
 export default async function flashFirmware(ecu, image, kernel, {
     address, offset = 0, length = image.length, kernelAddress,
-    prepareBlock = () => {}, onProgress = () => {}
+    beforeFlash = () => {}, prepareBlock = () => {}, onProgress = () => {}
 }) {
     if(!kernel.length) throw new Error('Kernel image is empty')
     onProgress({ message: `Connecting to ${ecu.typeName} diagnostic service`, progress: 0 })
@@ -23,6 +66,7 @@ export default async function flashFirmware(ecu, image, kernel, {
     onProgress({ message: `Loading ${ecu.typeName} kernel (${kernel.length} bytes)`, progress: 0 })
     await ecu.WriteMemory(kernelAddress, kernel)
     await ecu.ExecuteMemory(kernelAddress)
+    await beforeFlash(ecu)
     onProgress({ message: `Reading ${ecu.typeName} flash block hashes`, progress: 0.1 })
     const blocks = await ecu.GetFlashBlockMap()
     const plan = []

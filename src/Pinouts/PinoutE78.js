@@ -7,17 +7,15 @@ import TopEngine from '../Top/TopEngine';
 import buildConfig from '../buildConfig';
 import { communication } from '../communication';
 import { createECUService, ECUServiceType } from '../ECUService/IECUService.js';
-import flashFirmware from '../ECUService/FlashFirmware.js';
+import flashFirmware, { backupShadowPassword } from '../ECUService/FlashFirmware.js';
 
-function E78ImageRange(image, applicationOnly = false) {
+function E78ImageRange(image) {
     const length = image.byteLength
-    if(!applicationOnly) {
-        if(length !== 0x300000) throw new Error('Full E78 images must be exactly 3 MiB (0x300000 bytes).')
-        return { address: 0, offset: 0, length }
-    }
-    if(length === 0x300000) return { address: 0x80000, offset: 0x80000, length: 0x280000 }
-    if(length <= 0 || length > 0x280000) throw new Error('Application images must contain 1 to 0x280000 bytes.')
-    return { address: 0x80000, offset: 0, length }
+    if(length === 0x300000)
+        return { address: 0, offset: 0, length, applicationOnly: false }
+    if(length <= 0 || length > 0x280000)
+        throw new Error('E78 firmware must be a 3 MiB full image or an application update of 1 to 0x280000 bytes.')
+    return { address: 0x80000, offset: 0, length, applicationOnly: true }
 }
 
 
@@ -234,7 +232,7 @@ Pinouts.E78 = {
     FirmwareKernel: E78_KERNEL,
     FirmwareImageRange: E78ImageRange,
     FlashFirmware: async function(image, options) {
-        const range = E78ImageRange(image, options?.applicationOnly)
+        const range = E78ImageRange(image)
         const kernel = this.FirmwareKernel
         options?.onProgress?.({ message: `Loading bundled E78 kernel ${kernel.version}`, progress: 0 })
         const response = await fetch(new URL(kernel.path, document.baseURI), { cache: 'no-cache' })
@@ -253,6 +251,13 @@ Pinouts.E78 = {
         const ecu = createECUService(ECUServiceType.E78, can.GetISOTPService(0x7E8, 0x7E0))
         try { return await flashFirmware(ecu, image, bytes, {
             ...options, ...range, kernelAddress: 0x40014000,
+            beforeFlash: async ecu => {
+                options?.onProgress?.({ message: 'Reading and saving E78 shadow password', progress: 0.1 })
+                // MPC5566 serial boot password: eight bytes in the shadow row.
+                await backupShadowPassword(ecu, {
+                    address: 0x00FFFC00, length: 0x400, passwordOffset: 0x1D8
+                }, options?.onShadowPassword)
+            },
             prepareBlock(data, block) {
                 // Kernel hashes mask the factory ECC ranges to erased bytes.
                 for(const address of [0x3FE0, 0x1FFE0]) {

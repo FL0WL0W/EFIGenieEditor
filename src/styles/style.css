@@ -343,6 +343,7 @@ body {background-color: #222629; color: #eee; font-weight:bold;}
 .firmware-flash-dialog progress { width: 100%; }
 .firmware-flash-dialog .firmware-status { min-height: 3em; overflow-wrap: anywhere; }
 .firmware-flash-dialog .error { color: #ff9b91; }
+.firmware-flash-dialog .firmware-shadow-password code { user-select: all; }
 .firmware-actions { display: flex; justify-content: flex-end; gap: 12px; }
 .firmware-actions button { padding: 8px 16px; }
 

@@ -1,7 +1,7 @@
 import { gzip, ungzip } from "pako"
 import VariableRegistry from "./VariableRegistry.js"
 import ICommunicationService from "./CommunicationService/ICommunicationService.js"
-import { typeLength, parseVariable, subscribeCommand, clearSubscriptionsCommand, SubscriptionDecoder, refreshRateInterval } from "./VariableSubscriptions.js"
+import { typeLength, parseVariable, subscribeCommand, unsubscribeCommand, SubscriptionDecoder, refreshRateInterval, subscriptionInterval, subscriptionRefreshRates } from "./VariableSubscriptions.js"
 
 function numericArrayBuffer(value, byteLength, setter, endian, bigint = false) {
     const values = Array.isArray(value) ? value : [value]
@@ -108,14 +108,15 @@ export class EFIGenieCommunication extends EFIGenieLog {
     #streamState = `command`
     #decoder
     #subscriptionReplyPrefix
-    #subscribing = false
+    #subscriptionAckAction
+    #subscriptionGroups = new Map()
     #activeSubscriptionIds = []
     #variableRefreshRates = new Map()
     #activeSubscriptionIntervals = new Map()
     #latestSubscriptionRecords = new Map()
-    #subscriptionTimeout = 1000
     #streamError
     #lastSample = 0
+    #subscriptionTimeout = 1000
     #wakeLoop
 
     get communicationService() { return this.#communicationService }
@@ -136,6 +137,7 @@ export class EFIGenieCommunication extends EFIGenieLog {
         this.#decoder = undefined
         this.#streamError = undefined
         this.#received = new Uint8Array()
+        this.#subscriptionGroups.clear()
         this.#communicationService = service
         this.#receiveCallbackId = service.RegisterReceiveCallBack((sender, data) => {
             if(this.#streamState !== `command`) {
@@ -247,14 +249,11 @@ export class EFIGenieCommunication extends EFIGenieLog {
     }
 
     #createSubscriptionDecoder() {
-        return new SubscriptionDecoder(this.endian, (tick, records) => {
-            // Updates already in flight can arrive while clearing or installing
-            // a selection. Only complete frames from the active set become rows.
-            if(this.#streamState !== `streaming` || this.#subscribing) return
-            const ids = this.#activeSubscriptionIds
-            if(!records.size || [...records.keys()].some(id => !ids.includes(id)))
-                throw new Error(`Subscription sample does not match selected variables`)
+        const decoder = new SubscriptionDecoder(this.endian, (tick, records) => {
+            // Preserve initial values from each interval as it is installed.
+            if(this.#streamState !== `streaming`) return
             for(const [id, record] of records) this.#latestSubscriptionRecords.set(id, record)
+            const ids = this.#activeSubscriptionIds
             const tickId = this.#currentTickId()
             const tickRecord = new Uint8Array(5)
             tickRecord[0] = 3 // UINT32, retained in the existing saved-log format.
@@ -276,35 +275,51 @@ export class EFIGenieCommunication extends EFIGenieLog {
             // Ignore late ACKs when no command is waiting, or when a previous
             // command's prefix differs from the current command.
             if(this.#subscriptionReplyPrefix === undefined || (prefix !== undefined && prefix !== this.#subscriptionReplyPrefix)) return
+            if(status === 6) {
+                this.#subscriptionAckAction?.()
+                this.#subscriptionAckAction = undefined
+            }
             const received = new Uint8Array(this.#received.length + 1)
             received.set(this.#received)
             received[this.#received.length] = status
             this.#received = received
             this.#wakeRead?.()
         })
+        for(const [interval, groupIds] of this.#subscriptionGroups)
+            decoder.setGroup(interval, groupIds)
+        return decoder
     }
 
-    async #subscriptionCommand(data, prefix) {
+    async #subscriptionCommand(data, prefix, onAck) {
         this.#subscriptionReplyPrefix = prefix
+        this.#subscriptionAckAction = onAck
         try {
             await this.#retryCommand(async attempt => {
                 if(attempt) {
                     // Discard an incomplete/corrupt old frame before retrying.
-                    this.#decoder = this.#createSubscriptionDecoder()
+                    this.#decoder.resetPending()
                     this.#streamError = undefined
                 }
                 await this.#communicationService.Send(data)
                 const status = new Uint8Array(await this.#read(1))[0]
                 if(status !== 6) throw new Error(`Subscription command ${String.fromCharCode(prefix)} rejected (NACK ${status})`)
             })
-        } finally { this.#subscriptionReplyPrefix = undefined }
+        } finally {
+            this.#subscriptionReplyPrefix = undefined
+            this.#subscriptionAckAction = undefined
+        }
     }
 
     async #stopSubscriptions(force = false) {
         if(this.#options.variableMode !== `subscribe` || (!force && this.#streamState === `command`)) return
         this.#decoder ??= this.#createSubscriptionDecoder()
         this.#streamState = `draining`
-        await this.#subscriptionCommand(clearSubscriptionsCommand(this.endian), 101)
+        for(const interval of this.#subscriptionGroups.keys()) {
+            await this.#subscriptionCommand(unsubscribeCommand(interval), 101, () => {
+                this.#subscriptionGroups.delete(interval)
+                this.#decoder.setGroup(interval, [])
+            })
+        }
         this.#streamState = `command`
         this.#decoder = undefined
     }
@@ -335,7 +350,7 @@ export class EFIGenieCommunication extends EFIGenieLog {
             throw this.#communicationService.lastError ?? new Error(`Communication service disconnected`)
         const ids = this.#selectedVariableIds()
         const logIds = [this.#currentTickId(), ...ids]
-        const intervals = new Map(ids.map(id => [id, refreshRateInterval(this.#variableRefreshRates.get(id))]))
+        const intervals = new Map(ids.map(id => [id, subscriptionInterval(this.#variableRefreshRates.get(id))]))
         const changed = logIds.length !== this.loggedVariableIds.length || logIds.some((id, i) => id !== this.loggedVariableIds[i]) ||
             ids.some(id => intervals.get(id) !== this.#activeSubscriptionIntervals.get(id))
         if(this.#streamState === `streaming` && !changed) {
@@ -348,23 +363,27 @@ export class EFIGenieCommunication extends EFIGenieLog {
         if(!ids.length) return
         if(ids.some(id => !Number.isInteger(id) || id < 0 || id >= 0xffffffff))
             throw new Error(`Invalid subscription variable ID`)
-        // Include d STX, the tick, and d ETX in the ISO-TP payload budget.
-        if(8 + ids.length * 13 > 4095) throw new Error(`Too many subscribed variables for one ISO-TP sample`)
+        const groups = new Map()
+        for(const id of ids) {
+            const interval = intervals.get(id)
+            if(!groups.has(interval)) groups.set(interval, [])
+            groups.get(interval).push(id)
+        }
+        if([...groups.values()].some(groupIds => groupIds.length > 255))
+            throw new Error(`Too many variables in one subscription interval`)
         this.#activeSubscriptionIds = ids.slice()
         this.#activeSubscriptionIntervals = intervals
-        // Even a healthy 0.5 Hz subscription may be quiet for two seconds.
-        this.#subscriptionTimeout = Math.max(1000, Math.min(...intervals.values()) * 2000 + 250)
+        this.#subscriptionTimeout = Math.max(1000, Math.min(...[...groups.keys()].map(interval => refreshRateInterval(subscriptionRefreshRates[interval]))) * 2000 + 250)
+        this.#latestSubscriptionRecords.clear()
         this.#decoder = this.#createSubscriptionDecoder()
         this.#streamState = `streaming`
-        this.#subscribing = true
-        try {
-            // Waiting for each ACK also prevents overrunning the ECU's bounded
-            // command queue and associates a bare queue-full NACK with its ID.
-            for(const id of ids) {
-                if(!this.connected) return
-                await this.#subscriptionCommand(subscribeCommand(id, intervals.get(id), this.endian), 100)
-            }
-        } finally { this.#subscribing = false }
+        for(const [interval, groupIds] of groups) {
+            if(!this.connected) return
+            await this.#subscriptionCommand(subscribeCommand(groupIds, interval, this.endian), 100, () => {
+                this.#subscriptionGroups.set(interval, groupIds)
+                this.#decoder.setGroup(interval, groupIds)
+            })
+        }
         this.#lastSample = Date.now()
     }
 
@@ -376,8 +395,7 @@ export class EFIGenieCommunication extends EFIGenieLog {
         if(!this.connected) return
         await this.pollVariableMetadata()
         if(this.#currentTickId() === undefined) {
-            // Older metadata may omit CurrentTick. Reserve a log-only ID for
-            // the tick carried in each frame; this ID is never subscribed.
+            // Reserve a log-only ID for the ECU capture tick.
             this.variableMetadata.variableReferences = {
                 ...this.variableMetadata.variableReferences, CurrentTick: { id: 0xffffffff, type: `tick` }
             }

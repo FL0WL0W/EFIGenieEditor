@@ -6,6 +6,7 @@ import UIGauge from "../UI/UIGauge"
 import UIUnit, { ConvertValueFromUnitToUnit, GetMeasurementNameFromUnitName } from "../UI/UIUnit"
 import { defaultFilter, getMatcherForReference } from "../VariableRegistry"
 import { communication } from "../communication"
+import { subscriptionRefreshRates } from "../VariableSubscriptions"
 import { objectTester } from "../JavascriptUI/UIUtils"
 import UIPlot from "../UI/UIPlot"
 import { downloadObject } from "../download"
@@ -96,12 +97,7 @@ export default class Dashboard extends UITemplate {
     loggedVariablesUnitSelection = new UIUnit()
     loggedVariablesRefreshSelection = new UISelection({
         class: `refreshRateSelection`, selectHidden: true,
-        options: [
-            { name: `0.5Hz`, value: 0.5 }, { name: `1Hz`, value: 1 },
-            { name: `10Hz`, value: 10 }, { name: `30Hz`, value: 30 },
-            { name: `60Hz`, value: 60 }, { name: `100Hz`, value: 100 },
-            { name: `Max`, value: -1 },
-        ]
+        options: subscriptionRefreshRates.map(value => ({ name: value === -1 ? `Max` : `${value}Hz`, value }))
     })
     loggedVariableVariableSelection = new UISelection({ selectHidden: true })
     loggedVariableVariableSelectionDialog = new UIDialog({ title: `Variables` })
