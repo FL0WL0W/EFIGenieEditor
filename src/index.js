@@ -97,7 +97,6 @@ import UIGraph3D from "./JavascriptUI/UIGraph3D.js"
 import UIGraph2D from "./JavascriptUI/UIGraph2D.js"
 import UIDialog from "./JavascriptUI/UIDialog.js"
 import UIContextMenu from "./JavascriptUI/UIContextMenu.js"
-import showFirmwareFlashDialog from "./UI/FirmwareFlashDialog.js"
 
 import efigenieLogo from "./EFIGenieLogo.svg"
 
@@ -193,6 +192,27 @@ window.addEventListener(`load`, function() {
     }
 
     window.buildConfig = buildConfig
+    const canAdapterLabel = document.querySelector('#canAdapterLabel')
+    const savedAdapter = window.localStorage.getItem('canAdapter')
+    const canAdapter = new UISelection({
+        id: 'canAdapter',
+        selectHidden: true,
+        options: [
+            { name: 'SLCAN', value: 'slcan' },
+            { name: 'CANable (Candlelight)', selectedName: 'CANable', value: 'gs_usb' }
+        ],
+        value: savedAdapter === 'gs_usb' ? 'gs_usb' : 'slcan'
+    })
+    canAdapter.setAttribute('aria-label', 'CAN adapter')
+    canAdapterLabel.append(canAdapter)
+    let burning = false, connecting = false
+    const updateCANAdapter = () => {
+        canAdapterLabel.hidden = !Pinouts[window.b?.TargetDevice.value]?.SupportsCANAdapters
+        const disabled = burning || connecting || communication.connected
+        canAdapter.inert = disabled
+        if (disabled) canAdapter.contextMenu.hide()
+    }
+    canAdapter.addEventListener('change', () => window.localStorage.setItem('canAdapter', canAdapter.value))
     let setupTop = () => {
         if(window.b === undefined)
             window.b = new TopEngine()
@@ -203,6 +223,7 @@ window.addEventListener(`load`, function() {
             const targetDevice = b.TargetDevice.value
             const target = Pinouts[targetDevice]
             if(!target) return
+            updateCANAdapter()
             window.localStorage.setItem(`lastTarget`, targetDevice)
             if(!loadingConfig) ++configLoadVersion
             if(b.constructor !== target.Top) {
@@ -226,6 +247,7 @@ window.addEventListener(`load`, function() {
         workspace.innerHTML = ``
         workspace.append(b)
         b.querySelector(`.application-header`).append(applicationToolbar)
+        updateCANAdapter()
     }
     setupTop()
 
@@ -295,7 +317,9 @@ window.addEventListener(`load`, function() {
         btnBurn.classList.remove(`connected`)
         btnBurn.classList.add(`connecting`)
         btnBurn.value = `Burning`
-        Pinouts[b.TargetDevice.value].Burn(b).then(function() { 
+        burning = true
+        updateCANAdapter()
+        Pinouts[b.TargetDevice.value].Burn(b, { canAdapter: canAdapter.value }).then(function() {
             btnBurn.classList.remove(`connection-error`)
             btnBurn.classList.add(`connected`)
             btnBurn.classList.remove(`connecting`)
@@ -314,6 +338,9 @@ window.addEventListener(`load`, function() {
                 btnBurn.classList.remove(`connection-error`)
                 btnBurn.value = `Burn`
             }, 5000)
+        }).finally(() => {
+            burning = false
+            updateCANAdapter()
         })
     })
     const btnLoad = document.querySelector(`#btnLoad`)
@@ -412,37 +439,46 @@ window.addEventListener(`load`, function() {
     document.querySelector(`#btnFile`).addEventListener(`click`, () => fileMenu.show())
     fileMenu.addEventListener(`optionselect`, ({ detail }) => fileActions[detail.action]?.())
 
-    const toolsMenu = new UIContextMenu()
-    document.querySelector(`.tools-menu`).append(toolsMenu)
-    document.querySelector(`#btnTools`).addEventListener(`click`, () => {
-        const target = Pinouts[b.TargetDevice.value]
-        toolsMenu.options = [{ name: `Flash Firmware`, action: `flashFirmware`, disabled: !target?.FlashFirmware }]
-        toolsMenu.show()
+    const toolsMenu = new UIContextMenu({
+        options: [{ name: `Flash Firmware`, action: `flashFirmware` }]
     })
+    document.querySelector(`.tools-menu`).append(toolsMenu)
+    document.querySelector(`#btnTools`).addEventListener(`click`, () => toolsMenu.show())
     toolsMenu.addEventListener(`optionselect`, ({ detail }) => {
-        const target = Pinouts[b.TargetDevice.value]
-        if(detail.action === `flashFirmware` && target?.FlashFirmware)
-            showFirmwareFlashDialog(target, () => Pinouts[b.TargetDevice.value])
+        if(detail.action === `flashFirmware`)
+            window.open(FIRMWARE_FLASHER_URL, '_blank', 'noopener,noreferrer')
     })
 
     const btnConnect = document.querySelector(`#btnConnect`)
-    btnConnect.addEventListener(`click`, function(){
+    btnConnect.addEventListener(`click`, async function(){
         btnConnect.classList.remove(`connection-error`)
         btnConnect.classList.remove(`connected`)
         btnConnect.classList.remove(`connecting`)
         if(communication.connected)
         {
-            communication.disconnect()
+            await communication.disconnect()
             btnConnect.value = `Connect`
+            updateCANAdapter()
             return;
         }
         btnConnect.classList.add(`connecting`)
         communication.ticksPerSecond = Pinouts[b.TargetDevice.value].TicksPerSecond ?? 1_000_000
-        Pinouts[b.TargetDevice.value].Connect?.()
-
+        connecting = true
+        updateCANAdapter()
+        try { await Pinouts[b.TargetDevice.value].Connect?.({ canAdapter: canAdapter.value }) }
+        catch (error) {
+            console.error(error)
+            btnConnect.classList.remove(`connecting`)
+            btnConnect.classList.add(`connection-error`)
+            btnConnect.value = `Connection Error`
+        } finally {
+            connecting = false
+            updateCANAdapter()
+        }
     })
     communication.addEventListener(`change`, ({ detail: { connectionError, connected } }) => {
         btnConnect.classList.remove(`connecting`)
+        updateCANAdapter()
         if(connectionError)
         {
             btnConnect.classList.remove(`connected`)

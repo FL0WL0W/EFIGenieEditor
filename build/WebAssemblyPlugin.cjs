@@ -28,15 +28,14 @@ module.exports = class WebAssemblyPlugin {
         const cache = path.join(root, '.cache')
         await fs.mkdir(path.dirname(library), { recursive: true })
         await fs.mkdir(cache, { recursive: true })
-        for(const name of ['EmbeddedIOServices', 'ECUService']) {
-            const directory = path.join(root, 'libs', name)
-            if(!await exists(path.join(directory, '.git')))
-                await run('git', ['clone', '--depth', '1', `https://github.com/FL0WL0W/${name}`, directory])
+        if(!await exists(path.join(library, '.git')))
+            await run('git', ['clone', '--depth', '1', 'https://github.com/FL0WL0W/EmbeddedIOServices', library])
+        else {
+            const dirty = await run('git', ['status', '--porcelain'], { cwd: library })
+            if(dirty) console.log('EmbeddedIOServices: retaining local changes in libs/EmbeddedIOServices')
             else {
-                await run('git', ['fetch', '--depth', '1', 'origin', 'main'], { cwd: directory })
-                const dirty = await run('git', ['status', '--porcelain'], { cwd: directory })
-                if(dirty) console.log(`${name}: retaining local changes in libs/${name}`)
-                else await run('git', ['merge', '--ff-only', 'FETCH_HEAD'], { cwd: directory })
+                await run('git', ['fetch', '--depth', '1', 'origin', 'main'], { cwd: library })
+                await run('git', ['checkout', '--detach', 'FETCH_HEAD'], { cwd: library })
             }
         }
 
@@ -84,15 +83,13 @@ module.exports = class WebAssemblyPlugin {
             compilation.hooks.processAssets.tapPromise({
                 name: 'WebAssemblyPlugin', stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL
             }, async () => {
-                for(const name of ['embedded-io.mjs', 'embedded-io.wasm', 'ecu-service.mjs', 'ecu-service.wasm']) {
+                for(const name of ['embedded-io.mjs', 'embedded-io.wasm']) {
                     compilation.emitAsset(`wasm/${name}`, new compiler.webpack.sources.RawSource(
                         await fs.readFile(path.join(this.output, name))))
                 }
-                compilation.fileDependencies.add(path.join(this.root, 'libs/ECUService/CMakeLists.txt'))
                 for(const directory of [path.join(this.root, 'wasm'), path.join(this.library, 'src'),
                     path.join(this.library, 'include'), path.join(this.library, 'HardwareAbstractions/Web'),
-                    path.join(this.root, 'libs/ECUService/src'), path.join(this.root, 'libs/ECUService/include'),
-                    path.join(this.root, 'libs/ECUService/libs/sha-2'), path.join(this.root, 'libs/ECUService/libs/tiny-AES-c')]) {
+                    path.join(this.library, 'HardwareAbstractions/GSUSB'), path.join(this.library, 'HardwareAbstractions/SLCAN')]) {
                     compilation.contextDependencies.add(directory)
                     for(const file of await fs.readdir(directory, { recursive: true })) {
                         if(/\.(cpp|c|h|txt)$/.test(file)) compilation.fileDependencies.add(path.join(directory, file))

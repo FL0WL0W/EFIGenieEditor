@@ -110,6 +110,7 @@ export class EFIGenieCommunication extends EFIGenieLog {
     #subscriptionReplyPrefix
     #subscriptionAckAction
     #subscriptionGroups = new Map()
+    #subscriptionsSynchronized = false
     #activeSubscriptionIds = []
     #variableRefreshRates = new Map()
     #activeSubscriptionIntervals = new Map()
@@ -138,10 +139,25 @@ export class EFIGenieCommunication extends EFIGenieLog {
         this.#streamError = undefined
         this.#received = new Uint8Array()
         this.#subscriptionGroups.clear()
+        this.#subscriptionsSynchronized = false
         this.#communicationService = service
         this.#receiveCallbackId = service.RegisterReceiveCallBack((sender, data) => {
+            if (service.messageDelimited && this.#options.variableMode === `subscribe`) {
+                const prefix = data[0], kind = data[1]
+                if (prefix === 100 && kind === 2) {
+                    // ISO-TP delivers complete samples. Old ECU subscriptions
+                    // can still be sending during reconnect/unsubscribe, and
+                    // their variable layout may no longer be known.
+                    if (this.#streamState !== `streaming` ||
+                        (data.length >= 7 && !this.#subscriptionGroups.has(data[6] & 0x0f)))
+                        return data.byteLength
+                }
+                if (this.#streamState === `command` && (prefix === 100 || prefix === 101) &&
+                    (kind === 6 || kind === 21))
+                    return data.byteLength
+            }
             if(this.#streamState !== `command`) {
-                try { this.#decoder.receive(data) }
+                try { this.#decoder.receive(data, service.messageDelimited) }
                 catch(error) {
                     this.#streamError = error
                     this.#wakeRead?.()
@@ -162,7 +178,7 @@ export class EFIGenieCommunication extends EFIGenieLog {
         if(!this.#communicationService) throw new Error(`No communication service configured`)
         await this.#exclusive(async () => {
             await this.#retryCommand(() => this.#communicationService.Connect())
-            await this.#stopSubscriptions()
+            await this.#stopSubscriptions(!this.#subscriptionsSynchronized && this.#communicationService.messageDelimited)
             this.#received = new Uint8Array()
         })
     }
@@ -176,8 +192,8 @@ export class EFIGenieCommunication extends EFIGenieLog {
         const deadline = Date.now() + timeout
         while(this.#received.byteLength < numberOfBytes) {
             if(this.#streamError && this.#streamState !== `command`) throw this.#streamError
-            if(!this.#communicationService.Ready())
-                throw this.#communicationService.lastError ?? new Error(`Communication service disconnected`)
+            if(!this.#communicationService.Connected())
+                throw this.#communicationService.connectionError ?? new Error(`Communication service disconnected`)
             const remaining = deadline - Date.now()
             if(remaining <= 0) throw timeoutError()
             await new Promise((resolve, reject) => {
@@ -314,12 +330,25 @@ export class EFIGenieCommunication extends EFIGenieLog {
         if(this.#options.variableMode !== `subscribe` || (!force && this.#streamState === `command`)) return
         this.#decoder ??= this.#createSubscriptionDecoder()
         this.#streamState = `draining`
-        for(const interval of this.#subscriptionGroups.keys()) {
+        const delimited = this.#communicationService.messageDelimited
+        if (delimited) {
+            this.#decoder.resetPending()
+            this.#streamError = undefined
+        }
+        // The ECU keeps subscriptions on its ISO-TP endpoint even when the
+        // browser closes. On a new session clear every supported interval,
+        // including those the previous browser instance never recorded.
+        // Clear the fastest groups first to reduce bus load during recovery.
+        const intervals = force && delimited
+            ? [...subscriptionRefreshRates.keys()].reverse()
+            : [...this.#subscriptionGroups.keys()]
+        for(const interval of intervals) {
             await this.#subscriptionCommand(unsubscribeCommand(interval), 101, () => {
                 this.#subscriptionGroups.delete(interval)
                 this.#decoder.setGroup(interval, [])
             })
         }
+        if (force) this.#subscriptionsSynchronized = true
         this.#streamState = `command`
         this.#decoder = undefined
     }
@@ -346,8 +375,8 @@ export class EFIGenieCommunication extends EFIGenieLog {
     async #syncSubscriptions() {
         if(!this.connected) return
         if(this.#streamError) throw this.#streamError
-        if(!this.#communicationService.Ready())
-            throw this.#communicationService.lastError ?? new Error(`Communication service disconnected`)
+        if(!this.#communicationService.Connected())
+            throw this.#communicationService.connectionError ?? new Error(`Communication service disconnected`)
         const ids = this.#selectedVariableIds()
         const logIds = [this.#currentTickId(), ...ids]
         const intervals = new Map(ids.map(id => [id, subscriptionInterval(this.#variableRefreshRates.get(id))]))
@@ -617,6 +646,7 @@ export class EFIGenieCommunication extends EFIGenieLog {
         await this.setCommunicationService(service)
         if(this.polling) return
         this.#options = { variableMode, auxiliaryServices, responsePrefixes }
+        this.#subscriptionsSynchronized = false
         this.#streamError = undefined
         this.#streamState = `command`
         this.#latestSubscriptionRecords.clear()
@@ -648,11 +678,12 @@ export class EFIGenieCommunication extends EFIGenieLog {
             try {
                 // A failed clear has already exhausted its retries. Avoid
                 // sending another three clear commands during error cleanup.
-                if(this.#streamState !== `draining` && this.#communicationService.Ready())
+                if(this.#streamState !== `draining` && this.#communicationService.Connected())
                     await this.#exclusive(() => this.#stopSubscriptions())
             } catch(error) { console.warn(`Could not clear EFIGenie subscriptions`, error) }
             this.#streamState = `command`
             this.#decoder = undefined
+            this.#subscriptionsSynchronized = false
             try { await this.#closeAuxiliaries() }
             catch(error) { console.warn(`Could not close auxiliary services`, error) }
             try { await this.#communicationService.Close() }

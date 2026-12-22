@@ -64,7 +64,7 @@ export class SubscriptionDecoder {
     resetPending() {
         this.#pending = new Uint8Array()
     }
-    receive(bytes) {
+    receive(bytes, completeMessage = false) {
         const pending = new Uint8Array(this.#pending.length + bytes.length)
         pending.set(this.#pending)
         pending.set(bytes, this.#pending.length)
@@ -140,5 +140,9 @@ export class SubscriptionDecoder {
             this.onSample(tick, records, interval)
         }
         this.#pending = pending.slice(offset)
+        if (completeMessage && this.#pending.length) {
+            this.resetPending()
+            throw new Error(`Incomplete subscription response`)
+        }
     }
 }

@@ -4,20 +4,21 @@ const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const TerserPlugin = require('terser-webpack-plugin');
 const CompressionPlugin = require('compression-webpack-plugin');
 const zopfli = require('@gfx/zopfli');
-const ReleaseAssetPlugin = require('./build/ReleaseAssetPlugin.cjs');
+const { DefinePlugin } = require('webpack');
+const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 const WebAssemblyPlugin = require('./build/WebAssemblyPlugin.cjs');
 
 module.exports = async (env, argv) => {
-    const [e78Kernel, webAssembly] = await Promise.all([
-        ReleaseAssetPlugin.download('https://github.com/FL0WL0W/KernelMPC5566', {
-            assetName: 'Kernel-E78.bin',
-            outputPath: 'kernels/Kernel-E78.bin',
-            manifestPath: 'kernels/E78.json',
-            define: 'E78_KERNEL',
-            maxSize: 0xC000
-        }),
-        WebAssemblyPlugin.prepare(__dirname)
-    ]);
+    const webAssembly = await WebAssemblyPlugin.prepare(__dirname);
+    if (argv.mode === 'production') {
+        // Remove obsolete compressed assets left by earlier editor builds.
+        await Promise.all([
+            fs.promises.rm(path.join(__dirname, 'distGZ/kernels'), { recursive: true, force: true }),
+            fs.promises.rm(path.join(__dirname, 'distGZ/wasm/ecu-service.mjs.gz'), { force: true }),
+            fs.promises.rm(path.join(__dirname, 'distGZ/wasm/ecu-service.wasm.gz'), { force: true }),
+        ]);
+    }
     return {
     optimization: {
         minimize: argv.mode === 'production',
@@ -156,7 +157,17 @@ module.exports = async (env, argv) => {
         ]
     },
     plugins: [
-        e78Kernel,
+        new DefinePlugin({
+            FIRMWARE_FLASHER_URL: JSON.stringify(process.env.GITHUB_ACTIONS === 'true'
+                ? 'https://fl0wl0w.github.io/ECU-Flasher-GUI/'
+                : 'http://192.168.80.1/'),
+            WASM_ASSET_VERSION: DefinePlugin.runtimeValue(() => {
+                const hash = createHash('sha256');
+                for (const name of ['embedded-io.mjs', 'embedded-io.wasm'])
+                    hash.update(fs.readFileSync(path.join(webAssembly.output, name)));
+                return JSON.stringify(hash.digest('hex').slice(0, 16));
+            }, true)
+        }),
         webAssembly,
         new MiniCssExtractPlugin({
             filename: 'app.css',

@@ -11,9 +11,13 @@
  *
  * Transports implement async Connect(), Close(), Send(data), and Ready(): boolean.
  * Send accepts an ArrayBuffer or any ArrayBuffer view and copies it before waiting.
- * Background transport failures are available as lastError.
+ * Ready() indicates that a new send can start. Connected() remains true
+ * while an open transport is busy with asynchronous transmission.
+ * Background transport failures are available as connectionError.
  */
 export default class ICommunicationService {
+    // True when each receive callback carries one complete protocol message.
+    messageDelimited = false
     #receiveCallbacks = new Map()
     #nextId = 0
     #pending = new Uint8Array()
@@ -77,4 +81,6 @@ export default class ICommunicationService {
     async Close() { throw new Error(`Close must be implemented`) }
     async Send(data) { throw new Error(`Send must be implemented`) }
     Ready() { return true }
+    Connected() { return this.Ready() }
+    get connectionError() { return this.lastError }
 }

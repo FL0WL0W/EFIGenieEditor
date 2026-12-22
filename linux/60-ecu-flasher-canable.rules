@@ -1,0 +1,4 @@
+# Allow local users to access gs_usb/candleLight CAN adapters with WebUSB.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1d50", ATTR{idProduct}=="606f", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+# Release the CAN interface from SocketCAN when the kernel binds it.
+ACTION=="bind", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", DRIVER=="gs_usb", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="606f", RUN+="/bin/sh -c 'echo -n %k > /sys/bus/usb/drivers/gs_usb/unbind'"

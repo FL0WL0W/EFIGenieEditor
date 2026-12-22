@@ -2,8 +2,14 @@ import ICommunicationService from './ICommunicationService.js'
 
 let modulePromise
 export function loadEmbeddedIOServices() {
-    modulePromise ??= import(/* webpackIgnore: true */ new URL('wasm/embedded-io.mjs', document.baseURI).href)
-        .then(({ default: createModule }) => createModule())
+    const version = typeof WASM_ASSET_VERSION === 'string' ? WASM_ASSET_VERSION : ''
+    const assetURL = name => {
+        const url = new URL('wasm/' + name, document.baseURI)
+        if (version) url.searchParams.set('v', version)
+        return url.href
+    }
+    modulePromise ??= import(/* webpackIgnore: true */ assetURL('embedded-io.mjs'))
+        .then(({ default: createModule }) => createModule(version ? { locateFile: assetURL } : {}))
         .catch(error => { modulePromise = undefined; throw error })
     return modulePromise
 }
@@ -13,14 +19,17 @@ export class WebCANService {
     #moduleFactory
     #module
     #communicationService
+    #directUSB = false
     #can
     #timer
     #receiveCallback
     #endpoints = new Map()
+    #openEndpoints = new Set()
     #connecting
     #closing
     #writes = new Set()
     #error
+    #transmitProgress = 0
 
     constructor(transport, { bitRate = 500000, timeout = 1000, moduleFactory = loadEmbeddedIOServices } = {}) {
         if(!(transport instanceof ICommunicationService)) throw new TypeError('Expected an ICommunicationService')
@@ -31,19 +40,28 @@ export class WebCANService {
     }
 
     get lastError() { return this.#error ?? this.transport.lastError }
+    get transmitProgress() {
+        if (!this.#directUSB) return this.#transmitProgress
+        const stats = this.transport.Stats()
+        return stats.writesCompleted + stats.echoes + stats.flowControls
+    }
     get diagnostics() {
         return { implementation: 'EmbeddedIOServices WebAssembly', bitRate: this.bitRate,
-            ready: this.Ready(), pendingWrites: this.#writes.size, lastError: this.lastError }
+            ready: this.Ready(), connected: this.Connected(), pendingWrites: this.#writes.size + (this.#directUSB ? this.transport.PendingWrites() : 0), lastError: this.lastError }
     }
 
-    Ready() { return !!this.#can && !this.#closing && !this.lastError && this.#writes.size === 0 && this.#can.Ready() }
+    Connected() { return !!this.#can && !this.#closing && !this.lastError && this.transport.Connected() }
+    Ready() { return this.Connected() && this.#writes.size === 0 && (!this.#directUSB || this.transport.PendingWrites() === 0) && this.#can.Ready() }
 
     #send(bytes) {
         // C++ memory views are borrowed, including stack-backed SLCAN commands.
         const copy = bytes.slice()
         const write = Promise.resolve().then(() => this.transport.Send(copy))
         this.#writes.add(write)
-        write.then(() => this.#writes.delete(write), error => {
+        write.then(() => {
+            this.#transmitProgress++
+            this.#writes.delete(write)
+        }, error => {
             this.#writes.delete(write)
             this.#error = error
         })
@@ -51,6 +69,7 @@ export class WebCANService {
 
     async flushWrites() {
         while(this.#writes.size) await Promise.all([...this.#writes])
+        if (this.#directUSB) await this.transport.Flush()
         if(this.lastError) throw this.lastError
     }
 
@@ -67,15 +86,23 @@ export class WebCANService {
             const [module] = await Promise.all([this.#moduleFactory(), this.transport.Connect()])
             this.#module = module
             this.#error = undefined
-            this.#communicationService = new module.WebCommunicationService({
+            const gsUsb = this.transport.protocol === 'gs_usb'
+            const direct = gsUsb && this.transport.NativeTransport?.(module)
+            this.#directUSB = !!direct
+            this.#communicationService = direct || new module.WebCommunicationService({
                 Send: bytes => this.#send(bytes),
                 Ready: () => this.transport.Ready()
             })
             this.#timer = new module.WebTimerService()
-            this.#can = new module.CANService_SLCAN(this.#communicationService)
-            this.#receiveCallback = this.transport.RegisterReceiveCallBack((_service, bytes) =>
-                this.#communicationService.Receive(bytes))
-            if(!this.#can.Initialize(this.bitRate)) throw new RangeError(`Unsupported SLCAN bit rate: ${this.bitRate}`)
+            this.#can = gsUsb ? new module.CANService_GSUSB(this.#communicationService) :
+                new module.CANService_SLCAN(this.#communicationService)
+            if (!direct) this.#receiveCallback = this.transport.RegisterReceiveCallBack((_service, bytes) => {
+                if (gsUsb && new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true) !== 0xFFFFFFFF)
+                    this.#transmitProgress++
+                return this.#communicationService.Receive(bytes)
+            })
+            if (gsUsb) await this.transport.Configure(this.bitRate)
+            else if(!this.#can.Initialize(this.bitRate)) throw new RangeError(`Unsupported SLCAN bit rate: ${this.bitRate}`)
             await this.flushWrites()
         })()
         this.#connecting = task
@@ -100,11 +127,23 @@ export class WebCANService {
 
     nativeEndpoint(listenId, transmitId) { return this.#can.GetISOTPService(listenId, transmitId, this.#timer) }
 
+    endpointOpened(endpoint) { this.#openEndpoints.add(endpoint) }
+
+    async endpointClosed(endpoint) {
+        if (!this.#openEndpoints.delete(endpoint)) return
+        // The configuration and printf endpoints share a CAN adapter. Release
+        // it only after both have closed.
+        if (!this.#openEndpoints.size && !this.#closing) await this.Close()
+    }
+
     #destroy() {
         if(this.#receiveCallback !== undefined) this.transport.UnRegisterReceiveCallBack(this.#receiveCallback)
         this.#receiveCallback = undefined
+        this.#openEndpoints.clear()
         this.#can?.delete()
-        this.#communicationService?.delete()
+        if (this.#directUSB) this.transport.ReleaseNativeTransport()
+        else this.#communicationService?.delete()
+        this.#directUSB = false
         this.#timer?.delete()
         this.#can = this.#communicationService = this.#timer = this.#module = undefined
     }
@@ -114,7 +153,11 @@ export class WebCANService {
         const close = (async () => {
             await this.#connecting?.catch(() => {})
             await Promise.all([...this.#endpoints.values()].map(endpoint => endpoint.Close()))
-            try { await this.flushWrites() }
+            try {
+                if (this.#can) await this.flushWrites()
+                if (this.#can && this.transport.Ready() && this.transport.protocol !== 'gs_usb')
+                    await this.transport.Send(new Uint8Array([67, 13]))
+            }
             finally {
                 this.#destroy()
                 try { await this.transport.Close() }
@@ -129,6 +172,7 @@ export class WebCANService {
 
 /** Exposes a borrowed C++ ISO-TP endpoint through the editor's JS interface. */
 export default class CommunicationService_WebAssembly extends ICommunicationService {
+    messageDelimited = true
     #owner
     #native
     #callback
@@ -144,7 +188,7 @@ export default class CommunicationService_WebAssembly extends ICommunicationServ
     }
 
     get diagnostics() {
-        return { listenId: this.ListenId, transmitId: this.TransmitId, lastError: this.lastError,
+        return { listenId: this.ListenId, transmitId: this.TransmitId, lastError: this.connectionError,
             can: this.#owner.diagnostics }
     }
 
@@ -159,13 +203,16 @@ export default class CommunicationService_WebAssembly extends ICommunicationServ
                 return bytes.length
             })
             this.lastError = undefined
+            this.#owner.endpointOpened(this)
         })()
         this.#connecting = connect
         try { await connect }
         finally { this.#connecting = undefined }
     }
 
-    Ready() { return !!this.#native && !this.#sending && this.#owner.Ready() && this.#native.Ready() }
+    get connectionError() { return this.#owner.lastError ?? this.lastError }
+    Connected() { return !!this.#native && this.#owner.Connected() }
+    Ready() { return this.Connected() && !this.#sending && this.#owner.Ready() && this.#native.Ready() }
 
     async Send(data) {
         const bytes = this._Bytes(data).slice()
@@ -174,13 +221,21 @@ export default class CommunicationService_WebAssembly extends ICommunicationServ
         if(this.#sending) throw new Error('ISO-TP transmitter is busy')
         const native = this.#native
         const revision = this.#revision
-        const deadline = Date.now() + this.#owner.timeout
         const waitReady = async () => {
-            for(;;) {
+            const maximumDeadline = performance.now() + 30000
+            let deadline = performance.now() + this.#owner.timeout
+            let progress = this.#owner.transmitProgress
+            for (;;) {
                 if(this.#revision !== revision || this.#native !== native) throw new Error('ISO-TP endpoint closed')
                 if(this.#owner.lastError) throw this.#owner.lastError
                 if(this.#owner.Ready() && native.Ready()) return
-                if(Date.now() >= deadline) throw new Error('Timeout waiting for WebAssembly ISO-TP transport')
+                const now = performance.now()
+                const current = this.#owner.transmitProgress
+                if (current !== progress) {
+                    progress = current
+                    deadline = now + this.#owner.timeout
+                }
+                if(now >= deadline || now >= maximumDeadline) throw new Error('Timeout waiting for WebAssembly ISO-TP transport')
                 await new Promise(resolve => setTimeout(resolve, 1))
             }
         }
@@ -204,5 +259,6 @@ export default class CommunicationService_WebAssembly extends ICommunicationServ
         // The CAN service owns and deletes C++ ISO-TP endpoints.
         this.#native = this.#callback = undefined
         this._ClearReceiveBuffer()
+        await this.#owner.endpointClosed(this)
     }
 }

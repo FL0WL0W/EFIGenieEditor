@@ -6,6 +6,7 @@
   "scripts": {
     "build:wasm": "node build/WebAssemblyPlugin.cjs",
     "build": "webpack --mode production",
+    "test": "node --test tests/*.test.mjs",
     "upload": "npm run build; find distGZ -type f -name '*.gz' -exec sh -c 'curl --data-binary @\"$1\" http://192.168.4.1/upload/$(basename \"$1\")' sh {} \\;",
     "dev": "webpack serve --mode development"
   },

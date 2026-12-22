@@ -291,7 +291,8 @@ body {background-color: #222629; color: #eee; font-weight:bold;}
 
 .application-logo {
     display: block;
-    flex: 0 0 250px;
+    flex: 0 1 250px;
+    min-width: 100px;
     height: 55px;
     background-position: center;
     background-size: contain;
@@ -323,29 +324,17 @@ body {background-color: #222629; color: #eee; font-weight:bold;}
     padding: 8px 16px;
 }
 
-.firmware-flash-dialog {
-    width: min(560px, calc(100vw - 48px));
-    box-sizing: border-box;
-    padding: 24px;
-    color: #eee;
-    background: #22292e;
-    border: 1px solid #59656e;
-    border-radius: 6px;
+#canAdapterLabel {
+    padding: 0 8px;
+    white-space: nowrap;
 }
-.firmware-flash-dialog::backdrop { background: #0009; }
-.firmware-flash-dialog h2 { margin-top: 0; }
-.firmware-flash-dialog label { display: block; margin: 16px 0; }
-.firmware-flash-dialog input, .firmware-flash-dialog select {
-    display: block;
-    width: 100%;
-    margin-top: 6px;
+#canAdapter .ui.selected {
+    min-width: 108px;
 }
-.firmware-flash-dialog progress { width: 100%; }
-.firmware-flash-dialog .firmware-status { min-height: 3em; overflow-wrap: anywhere; }
-.firmware-flash-dialog .error { color: #ff9b91; }
-.firmware-flash-dialog .firmware-shadow-password code { user-select: all; }
-.firmware-actions { display: flex; justify-content: flex-end; gap: 12px; }
-.firmware-actions button { padding: 8px 16px; }
+#canAdapter[inert] {
+    opacity: 0.55;
+}
+
 
 .inputconfig {
     display: inline-block;
