@@ -1250,6 +1250,7 @@ let types = [
         ]}
     }, toArrayBuffer() {
         let buf = types.find(x => x.type === `definition`).toArrayBuffer.call({ type:`definition`, value: [ this ], types: types })
+        buf = uint32ArrayBuffer(BuildRegister.VariableIncrement ?? 0).concatArray(buf) // prepend number of variables needed
         buf = uint32ArrayBuffer(buf.byteLength).concatArray(buf)
         buf = buf.concatArray(uint32ArrayBuffer(buf.crc32()))
 
@@ -1278,6 +1279,7 @@ let types = [
         ]}
     }, toArrayBuffer() {
         let buf = types.find(x => x.type === `definition`).toArrayBuffer.call({ type:`definition`, value: [ this ], types: types })
+        buf = uint32ArrayBuffer(BuildRegister.VariableIncrement ?? 0).concatArray(buf) // prepend number of variables needed
         buf = uint32ArrayBuffer(buf.byteLength).concatArray(buf)
         buf = buf.concatArray(uint32ArrayBuffer(buf.crc32()))
 
