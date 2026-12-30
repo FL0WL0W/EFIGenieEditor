@@ -351,7 +351,8 @@ export default class UITableWithUnit extends UITemplate {
         table.attachToTable(this.displayValueElement)
     }
     trail(x, y, z) {
-        this.displayValueElement.trail(x,y,z)
+        // Live values use the stored axis units, even when the display units differ.
+        this.displayValueElement.trail(x, y, z, this.xAxis, this.yAxis)
     }
 }
 customElements.define(`ui-tablewithunit`, UITableWithUnit, { extends: `span` })
