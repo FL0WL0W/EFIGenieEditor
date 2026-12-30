@@ -26,7 +26,7 @@ export default function buildConfig(obj, processorDefinition) {
         }
     }
     const typeInfo = types.find(x => x.type === obj.type)
-    return typeInfo.toArrayBuffer.call(obj, obj.endian ?? typeInfo.endian)
+    return typeInfo.toArrayBuffer.call(obj, obj.endian ?? typeInfo.endian, processorDefinition)
 }
 
 var BuildRegister
@@ -378,6 +378,45 @@ function uint32ArrayBuffer(value) {
     return typeInfo.toArrayBuffer.call({ value }, typeInfo.endian)
 }
 
+function buildTune(_, processorDefinition) {
+    // Optional ProcessorDefinition entry, e.g. { type: 'Instruction', indexBits: 12, sizeBits: 20 }.
+    const { indexBits = 12, sizeBits = 32 - indexBits } = processorDefinition.find(x => x.type === `Instruction`) ?? {}
+    const bits = indexBits + sizeBits
+    if (!Number.isInteger(indexBits) || !Number.isInteger(sizeBits) || indexBits < 1 || sizeBits < 1 ||
+        (bits !== 32 && bits !== 64)) throw new RangeError('Instruction fields must fill a 32-bit or 64-bit word')
+
+    const wordType = types.find(x => x.type === `UINT${bits}`)
+    const operationIndices = new Map()
+    const instruction = { type: `Instruction`, toDefinition() {
+        // Assign the index before serializing children so IDs follow first use.
+        const [id, ...value] = this.value
+        if (!operationIndices.has(id.value)) {
+            if (operationIndices.size >= 2 ** indexBits) throw new RangeError(`Tune exceeds ${2 ** indexBits} distinct operation IDs`)
+            operationIndices.set(id.value, operationIndices.size)
+        }
+        // Resolve variable IDs before later groups reuse temporary names.
+        const payload = toArrayBuffer.call({ value, types: this.types }).align(4, 0)
+        const words = bits / 32 + payload.byteLength / 4
+        if (words >= 2 ** sizeBits) throw new RangeError(`Operation ${id.value} needs ${words} words including its children, exceeding ${sizeBits} size bits`)
+        const packed = (BigInt(operationIndices.get(id.value)) << BigInt(sizeBits)) | BigInt(words)
+        const header = wordType.toArrayBuffer.call({ value: bits === 32 ? Number(packed) : packed }, wordType.endian)
+        return { align: 4, toArrayBuffer: () => header.concatArray(payload) }
+    }}
+    const instructions = toArrayBuffer.call({ value: [this], types: [...types, instruction] })
+    const header = [
+        BuildRegister.VariableIncrement ?? 0,
+        0x45010000 | (indexBits << 8) | sizeBits, // E, version 1, index bits, size bits
+        operationIndices.size,
+        ...operationIndices.keys()
+    ]
+    const payload = uint32ArrayBuffer(header).concatArray(instructions)
+    const tune = uint32ArrayBuffer(payload.byteLength).concatArray(payload)
+
+    const metadata = gzip(new TextEncoder().encode(JSON.stringify(BuildRegister.variableReferences))).buffer
+    const block = uint32ArrayBuffer(metadata.byteLength).concatArray(metadata)
+    return tune.concatArray(uint32ArrayBuffer(tune.crc32())).concatArray(block).concatArray(uint32ArrayBuffer(block.crc32()))
+}
+
 // CANIdentifier_t and the field flags use native C++ bitfield order.
 function canIdentifier(bus, id) {
     const bigEndian = types.find(x => x.type === `UINT32`).endian === `big`
@@ -407,13 +446,6 @@ let types = [
         return { type: `definition`, value: [
             { type: `UINT32`, value: typeof this.value === `number`? this.value : BuildRegister.GetVariableId(this.value) }
         ]} 
-    }},
-    { type: `Instruction`, toDefinition() {
-        // Resolve variable IDs in definition order, before later groups reuse temporary names.
-        const [id, ...value] = this.value
-        const payload = toArrayBuffer.call({ value, types: this.types }).align(4, 0)
-        const header = uint32ArrayBuffer([id.value, 8 + payload.byteLength])
-        return { align: 4, toArrayBuffer: () => header.concatArray(payload) }
     }},
     { type: `Package`, standalone: true, toDefinition() {
         const variables = [...(this.outputVariables ?? []), ...(this.inputVariables ?? [])]
@@ -1247,18 +1279,7 @@ let types = [
                 { type: `Ignition`, value: this.Ignition }
             ]},
         ]}
-    }, toArrayBuffer() {
-        let buf = types.find(x => x.type === `definition`).toArrayBuffer.call({ type:`definition`, value: [ this ], types: types })
-        buf = uint32ArrayBuffer(BuildRegister.VariableIncrement ?? 0).concatArray(buf) // prepend number of variables needed
-        buf = uint32ArrayBuffer(buf.byteLength).concatArray(buf)
-        buf = buf.concatArray(uint32ArrayBuffer(buf.crc32()))
-
-        let bufMeta = gzip(new TextEncoder().encode(JSON.stringify(BuildRegister.variableReferences))).buffer
-        bufMeta = uint32ArrayBuffer(bufMeta.byteLength).concatArray(bufMeta)
-        bufMeta = bufMeta.concatArray(uint32ArrayBuffer(bufMeta.crc32()))
-
-        return buf.concatArray(bufMeta)
-    }},
+    }, toArrayBuffer: buildTune },
     { type: `TopExpander`, toDefinition() {
         BuildRegister = new VariableRegistry()
         BuildRegister.CreateIfNotFound = true;
@@ -1274,16 +1295,5 @@ let types = [
                 { type: `Outputs`, value: this.Outputs }
             ]},
         ]}
-    }, toArrayBuffer() {
-        let buf = types.find(x => x.type === `definition`).toArrayBuffer.call({ type:`definition`, value: [ this ], types: types })
-        buf = uint32ArrayBuffer(BuildRegister.VariableIncrement ?? 0).concatArray(buf) // prepend number of variables needed
-        buf = uint32ArrayBuffer(buf.byteLength).concatArray(buf)
-        buf = buf.concatArray(uint32ArrayBuffer(buf.crc32()))
-
-        let bufMeta = gzip(new TextEncoder().encode(JSON.stringify(BuildRegister.variableReferences))).buffer
-        bufMeta = uint32ArrayBuffer(bufMeta.byteLength).concatArray(bufMeta)
-        bufMeta = bufMeta.concatArray(uint32ArrayBuffer(bufMeta.crc32()))
-
-        return buf.concatArray(bufMeta)
-    }},
+    }, toArrayBuffer: buildTune },
 ]
