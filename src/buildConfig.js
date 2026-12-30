@@ -2,7 +2,7 @@ import { gzip } from "pako"
 import VariableRegistry from "./VariableRegistry"
 import { GetUnitFromName } from "./UI/UIUnit"
 import Calculation_Formula from "./Calculation/Calculation_Formula"
-import { getCANBaseValue } from "./CAN/CANPayload"
+import { getCANBaseBytes } from "./CAN/CANPayload"
 
 export default function buildConfig(obj, processorDefinition) {
     processorDefinition ??= [
@@ -284,7 +284,7 @@ function Packagize(definition, val) {
         definition.inputVariables = val.inputVariables
         return { type: `definition`, value: [ definition ] }
     }
-    return definition
+    return { type: `Instruction`, value: definition.value }
 }
 
 function Calculation_Math(mathFactoryId, inputs = 2) {
@@ -312,7 +312,7 @@ function ReluctorTemplate(definition) {
 
 function mapDefinitionFromValue(value) {
     const typeInfo = this.types?.find(t => t.type == value.type)
-    value = { ...value, ...typeInfo }
+    value = { ...value, ...typeInfo, align: value.align ?? typeInfo?.align }
     if(value.definition) return value.definition
     value.types ??= []
     for(let typeIndex in this.types){
@@ -349,7 +349,7 @@ function toArrayBuffer() {
             align = typeInfo.align
         }
         if(align) {
-            buffer = buffer.align(align)
+            buffer = buffer.align(align, 0)
         }
 
         var toArrayBuffer = definition.value[index].toArrayBuffer
@@ -378,6 +378,17 @@ function uint32ArrayBuffer(value) {
     return typeInfo.toArrayBuffer.call({ value }, typeInfo.endian)
 }
 
+// CANIdentifier_t and the field flags use native C++ bitfield order.
+function canIdentifier(bus, id) {
+    const bigEndian = types.find(x => x.type === `UINT32`).endian === `big`
+    return bigEndian ? (id << 3) | bus : (bus << 29) | id
+}
+
+function canFieldFlags(isBool) {
+    if(!isBool) return 0
+    return types.find(x => x.type === `UINT8`).endian === `big` ? 0x80 : 0x01
+}
+
 let types = [
     { type: `definition`, toDefinition, toArrayBuffer},
     { type: `INT8`, toArrayBuffer(endian) { return numericArrayBuffer(this.value, 1, `setInt8`, endian) }},
@@ -397,28 +408,20 @@ let types = [
             { type: `UINT32`, value: typeof this.value === `number`? this.value : BuildRegister.GetVariableId(this.value) }
         ]} 
     }},
+    { type: `Instruction`, toDefinition() {
+        // Resolve variable IDs in definition order, before later groups reuse temporary names.
+        const [id, ...value] = this.value
+        const payload = toArrayBuffer.call({ value, types: this.types }).align(4, 0)
+        const header = uint32ArrayBuffer([id.value, 8 + payload.byteLength])
+        return { align: 4, toArrayBuffer: () => header.concatArray(payload) }
+    }},
     { type: `Package`, standalone: true, toDefinition() {
-        const numberOfVariables = (this.outputVariables?.length ?? 0) + (this.inputVariables?.length ?? 0)
-        this.value.unshift({ type: `UINT32`, value: OperationArchitectureFactoryIDs.Offset + OperationArchitectureFactoryIDs.Package }) //Package
-        this.value.push({ type: `UINT8`, value: numberOfVariables }) //VariableCount
-
-        const thisValue = this
-        this.outputVariables?.forEach(outputVariable => {
-            thisValue.value.push({ type: `VariableId`, value: outputVariable })
-        })
-
-        delete this.outputUnits
-        delete this.outputVariables
-
-        this.inputVariables?.forEach(inputVariable => {
-            thisValue.value.push({ type: `VariableId`, value: inputVariable ?? 0 })
-        })
-
-        delete this.inputVariables
-
-        this.type = `definition`
-
-        return this
+        const variables = [...(this.outputVariables ?? []), ...(this.inputVariables ?? [])]
+        return { type: `Instruction`, value: [
+            { type: `UINT32`, value: OperationArchitectureFactoryIDs.Offset + OperationArchitectureFactoryIDs.Package },
+            { type: `Instruction`, value: this.value },
+            ...variables.map(variable => ({ type: `VariableId`, value: variable ?? 0 }))
+        ]}
     }},
     { type: `Group`, standalone: true, toDefinition() {
         const thisGroup = this
@@ -455,7 +458,6 @@ let types = [
         let newValue = this.value.flatMap(reduce).map(v => Array.isArray(v)? { type: `definition`, value: v } : v)
         this.types = [...this.types, ...removedTypes]
 
-        newValue.unshift({ type: `UINT16`, value: newValue.length })
         newValue.unshift({ type: `UINT32`, value: OperationArchitectureFactoryIDs.Offset + OperationArchitectureFactoryIDs.Group }) //Group
         this.value = newValue
         this.type = `definition`
@@ -477,7 +479,7 @@ let types = [
         return Packagize({ type: `definition`, value: [ 
             { type: `UINT32`, value: OperationArchitectureFactoryIDs.Offset + OperationArchitectureFactoryIDs.Static},
             { type: `UINT8`, value: typeID }, //typeid
-            { type: type, value: this.value } //val
+            { type: type, value: this.value, align: 4 } // Value follows the padded type byte
         ]}, this)
     }},
     { type: `Calculation_Counter`, toDefinition() {
@@ -675,9 +677,9 @@ let types = [
         return group
     }},
     { type: `CAN_ReadData`, standalone: true, toDefinition() {
-        return { type: `definition`, value: [
+        return { type: `Instruction`, value: [
             { type: `UINT32`, value: EmbeddedOperationsFactoryIDs.Offset + EmbeddedOperationsFactoryIDs.CANReadData}, //read factory ID
-            { type: `UINT32`, value: (this.canBus << 29) | this.canID}, //bus and identifier
+            { type: `UINT32`, value: canIdentifier(this.canBus, this.canID)}, //bus and identifier
             { type: `Package`, //Package
                 value: [
                     { type: `UINT32`, value: EmbeddedOperationsFactoryIDs.Offset + EmbeddedOperationsFactoryIDs.CANParseData}, //parse factory ID
@@ -689,8 +691,7 @@ let types = [
                             { type: `FLOAT`, value: x.adder}, //adder
                             { type: `UINT8`, value: (x.bitLocation) }, //bitLocation
                             { type: `UINT8`, value: (x.bitLength) },
-                            { type: `UINT8`, value: (isBool) | //CastToBool
-                                                    (0 << 1) }, //CastToInt
+                            { type: `UINT8`, value: canFieldFlags(isBool) }, //CastToBool
                             { type: `UINT8`, value: 0 } //Reserved
                         ]}
                     })
@@ -726,7 +727,7 @@ let types = [
             } ]
             return { ...x, variable: { ...x.variable, type: `CalculationOrVariableSelection` } }
         }).filter(x => x !== undefined)
-        const definitionValue = [
+        const interval = { type: `Instruction`, value: [
             { type: `UINT32`, value: EmbeddedOperationsFactoryIDs.Offset + EmbeddedOperationsFactoryIDs.Interval}, //interval factory ID
             { type: `FLOAT`, value: 1 / this.interval}, //interval time
             { type: `Group`, value: [//group operation to execute during interval
@@ -734,7 +735,7 @@ let types = [
                 { type: `Package`, //Package
                     value: [
                         { type: `UINT32`, value: EmbeddedOperationsFactoryIDs.Offset + EmbeddedOperationsFactoryIDs.CANPackData}, //pack factory ID
-                        { type: `UINT64`, value: getCANBaseValue(this.baseData) }, //base payload in native byte order
+                        { type: `UINT8`, value: getCANBaseBytes(this.baseData) }, //base payload in frame order
                         { type: `UINT8`, value: packData.length }, //number of pack data values
                         ...packData.map(x => { //pack data configuration
                             const isBool = x.bitLength < 2
@@ -743,7 +744,7 @@ let types = [
                                 { type: `FLOAT`, value: x.adder}, //adder
                                 { type: `UINT8`, value: (x.bitLocation) }, //bitLocation
                                 { type: `UINT8`, value: (x.bitLength) },
-                                { type: `UINT8`, value: (isBool)}, //CastToBool
+                                { type: `UINT8`, value: canFieldFlags(isBool) }, //CastToBool
                                 { type: `UINT8`, value: 0 } //Reserved
                             ]}
                         })
@@ -757,33 +758,33 @@ let types = [
                 { type: `Package`, //Package
                     value: [
                         { type: `UINT32`, value: EmbeddedOperationsFactoryIDs.Offset + EmbeddedOperationsFactoryIDs.CANWriteData}, //write factory ID
-                        { type: `UINT32`, value: (this.canBus << 29) | this.canID}, //bus and identifier
+                        { type: `UINT32`, value: canIdentifier(this.canBus, this.canID)}, //bus and identifier
                     ],
                     inputVariables: this.outputVariables,
                 }
             ]}
-        ]
+        ]}
 
         //case no selection
         if(this.condition?.selection === undefined)
-            return { type: `definition`, value: definitionValue }
+            return interval
 
         //case static condition
         if(this.condition.selection === `Calculation_Static` || this.condition.selection === `Calculation_StaticBoolean`) {
             if(this.condition.calculation)
-                return { type: `definition`, value: definitionValue }
+                return interval
             return undefined
         }
 
         //case variable condition
         if(this.condition.calculation === undefined) {
-            return { type: `ConditionExecute`, value: definitionValue, inputVariables: [ this.condition.selection ] }
+            return { type: `ConditionExecute`, value: [interval], inputVariables: [ this.condition.selection ] }
         }
 
         //case calculation condition
         return { type: `Group`, value: [
             { ...this.condition, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `temp0` } ] },
-            { type: `ConditionExecute`, value: definitionValue, inputVariables: [ { name: `temp0` } ] }
+            { type: `ConditionExecute`, value: [interval], inputVariables: [ { name: `temp0` } ] }
         ]}
     }},
     { type: `CAN_CRCJ1850`, toDefinition() {
@@ -1220,8 +1221,6 @@ let types = [
         BuildRegister = new VariableRegistry()
         BuildRegister.CreateIfNotFound = true;
         return { type: `definition`, value: [
-            { type: `UINT32`, value: 0}, //signal last operation
-
             //inputs
             { type: `Group`, value: [
                 { type: `Package`, //Package
@@ -1264,8 +1263,6 @@ let types = [
         BuildRegister = new VariableRegistry()
         BuildRegister.CreateIfNotFound = true;
         return { type: `definition`, value: [
-            { type: `UINT32`, value: 0}, //signal last operation
-
             //main loop execute
             { type: `Group`, value: [
                 { type: `Package`, //Package
