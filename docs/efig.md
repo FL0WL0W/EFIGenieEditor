@@ -143,6 +143,56 @@ configuration fields and bindings. In a signature `o` means a return and
 `i` means an input. The parser and GUI both feed the same compiler. The ECU
 only reads the resulting binary.
 
+## Selection, edges and sample windows
+
+`Select(condition, whenTrue, whenFalse)` copies the selected variable with
+its original type. Both inputs are already evaluated. Use `Condition` to
+skip execution of an operation or group.
+
+`Minimum(a, b)`, `Maximum(a, b)` and `Clamp(value, lower, upper)` return the
+selected operand with its original type. Ties retain the first operand.
+NaN propagates and reversed clamp limits return NaN. `IsFinite(value)`
+accepts finite numbers and booleans. `Absolute(value)` preserves numeric
+width, using unsigned magnitude for the most negative signed integer.
+
+`RisingEdge(input)` and `FallingEdge(input)` return false on the first
+call and pulse true for one call on the requested transition.
+
+```efig
+Valid = IsFinite(TPS)
+Recovered = RisingEdge(Valid)
+Signal = Select(Valid, TPS, Fallback)
+Mean = MovingAverage { SampleCount: 4 }(Signal)
+Low = MovingMinimum { SampleCount: 4 }(Signal)
+High = MovingMaximum { SampleCount: 4 }(Signal)
+From, To = MaximumDelta { SampleCount: 8 }(Signal)
+Change = Subtract(To, From)
+```
+
+Each window consumes one float sample per execution. Gate the group or run
+it at the sampling event to avoid counting repeated readings. The window
+uses the available samples during startup. A nonfinite sample clears the
+window and returns NaN on each output. Each instruction reserves four
+bytes per sample in the state arena plus fixed bookkeeping.
+
+`SampleCount` is a positive 16-bit integer. `MaximumDelta` requires at
+least two slots and returns the adjacent pair with the greatest signed
+change. Ties favor the newest pair. A falling trace can return a negative
+change. The first call returns the input twice.
+
+## Completed pulse feedback
+
+`EngineScheduleInjection` and `EngineScheduleIgnition` return the on and
+off ticks of the latest completed pulse on the output. These two outputs
+previously described scheduled times. They start at `0, 0` and hold the
+last pair through an active pulse or cancellation. A pulse that finishes
+after disabling the output is still reported on a subsequent call. If
+several pulses complete between calls, only the latest pair is available.
+
+E78 uses eTPU captures in the synchronized timer timebase. Software
+schedulers use the timer callback execution ticks. Both are 32-bit
+wrapping timestamps. An individual edge at tick zero is valid.
+
 ## Timing and feedback
 
 [Controls.efig](../examples/Controls.efig) runs a simulated speed trace without

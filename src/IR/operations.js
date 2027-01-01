@@ -118,6 +118,28 @@ define(10031, 'WeightedDerivative', 'oii', { SampleCount: u16 }, {
     }
 })
 
+define(10032, 'Select', 'oiii')
+define(10033, 'Minimum', 'oii')
+define(10034, 'Maximum', 'oii')
+define(10035, 'Clamp', 'oiii')
+define(10036, 'Absolute', 'oi')
+define(10037, 'IsFinite', 'oi')
+define(10038, 'RisingEdge', 'oi')
+define(10039, 'FallingEdge', 'oi')
+
+function sampleWindow(minimum) {
+    return {
+        validate({ SampleCount }) {
+            if (SampleCount < minimum) throw new Error('SampleCount must be at least ' + minimum)
+        }
+    }
+}
+const samples = { SampleCount: u16 }
+define(10040, 'MovingAverage', 'oi', samples, sampleWindow(1))
+define(10041, 'MovingMinimum', 'oi', samples, sampleWindow(1))
+define(10042, 'MovingMaximum', 'oi', samples, sampleWindow(1))
+define(10043, 'MaximumDelta', 'ooi', samples, sampleWindow(2))
+
 const pin = { Pin: u16 }
 const pwm = { Pin: u16, MinFrequency: u16 }
 function readDigital(c, r) {

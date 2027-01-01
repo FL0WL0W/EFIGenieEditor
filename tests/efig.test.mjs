@@ -268,3 +268,41 @@ test('rejects malformed processor definitions before length, and checks both CRC
     }
     assert.throws(() => decompile(bytes.slice(0,-1)), /length/)
 })
+
+test('selection, transitions and sample windows round trip with firmware signatures', () => {
+    const program = parse(`target E78
+        Raw
+        Fallback
+        on Loop {
+            Valid = IsFinite(Raw)
+            Restored = RisingEdge(Valid)
+            Lost = FallingEdge(Valid)
+            Signal = Select(Valid, Raw, Fallback)
+            Limit = Maximum(Signal, 1)
+            Lower = Minimum(Signal, 0)
+            Magnitude = Absolute(Signal)
+            Value = Clamp(Magnitude, Lower, Limit)
+            Mean = MovingAverage { SampleCount: 4 }(Value)
+            Low = MovingMinimum { SampleCount: 3 }(Value)
+            High = MovingMaximum { SampleCount: 2 }(Value)
+            From, To = MaximumDelta { SampleCount: 8 }(Value)
+        }`)
+    roundTrip(program)
+    const calls = decompile(compile(program)).blocks.find(b => b.phase === 2).body
+    assert.deepEqual(calls.slice(-4).map(c => c.config.SampleCount), [4, 3, 2, 8])
+    assert.deepEqual(calls.at(-1).outputs, ['From', 'To'])
+    const { binary, stats } = assemble(program)
+    const view = new DataView(binary)
+    const ids = Array.from({ length: stats.distinctOperations }, (_, i) => view.getUint32(24 + i * 4))
+    for (let id = 10032; id <= 10043; id++) assert.ok(ids.includes(id))
+})
+
+test('sample windows reject invalid capacities and mismatched return counts', () => {
+    const build = call => compile(parse(`target E78\nx\non Loop { ${call} }`))
+    for (const name of ['MovingAverage', 'MovingMinimum', 'MovingMaximum']) {
+        assert.throws(() => build(`y = ${name} { SampleCount: 0 }(x)`), /SampleCount/)
+        assert.throws(() => build(`y = ${name} { SampleCount: 65536 }(x)`), /UINT16/)
+    }
+    assert.throws(() => build('a, b = MaximumDelta { SampleCount: 1 }(x)'), /SampleCount/)
+    assert.throws(() => build('a = MaximumDelta { SampleCount: 2 }(x)'), /Expected 2 outputs/)
+})
