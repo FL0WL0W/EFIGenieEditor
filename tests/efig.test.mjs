@@ -306,3 +306,39 @@ test('sample windows reject invalid capacities and mismatched return counts', ()
     assert.throws(() => build('a, b = MaximumDelta { SampleCount: 1 }(x)'), /SampleCount/)
     assert.throws(() => build('a = MaximumDelta { SampleCount: 2 }(x)'), /Expected 2 outputs/)
 })
+
+test('cycle counting and completed pulse measurements round trip without timer reads', () => {
+    const program = parse(`target E78
+        Position:EnginePosition
+        OpenTick:tick
+        CloseTick:tick
+        on Startup { LastClose = StaticVariable { Type: "UINT32", Value: 0 } }
+        on Loop {
+            Revolutions, Cycles = EngineCycleCounter(Position)
+            Bank = Modulo(Cycles, 2)
+            NewPulse = NotEqual(LastClose, CloseTick)
+            LastClose = Copy(CloseTick)
+            Width = TickDifference(CloseTick, OpenTick)
+        }`)
+    roundTrip(program)
+    const { binary, stats } = assemble(program)
+    const view = new DataView(binary)
+    const ids = Array.from({ length: stats.distinctOperations }, (_, i) => view.getUint32(24 + i * 4))
+    for (const id of [10045, 10046, 20036, 40014]) assert.ok(ids.includes(id))
+    assert.ok(!ids.includes(20009))
+    const calls = decompile(binary).blocks.find(b => b.phase === 2).body
+    assert.deepEqual(calls[0].outputs, ['Revolutions', 'Cycles'])
+    assert.deepEqual(calls[0].inputs, ['Position'])
+    assert.equal(calls[2].operation, 'NotEqual')
+    assert.deepEqual(calls[2].inputs, ['LastClose', 'CloseTick'])
+    assert.equal(calls[3].operation, 'Copy')
+    assert.deepEqual(calls[3].inputs, ['CloseTick'])
+    assert.deepEqual(calls[3].outputs, ['LastClose'])
+    assert.deepEqual(calls[4].inputs, ['CloseTick', 'OpenTick'])
+})
+
+test('cycle counter and tick difference reject incorrect signatures', () => {
+    const build = call => compile(parse(`target E78\nPosition:EnginePosition\non Loop { ${call} }`))
+    assert.throws(() => build('Count = EngineCycleCounter(Position)'), /Expected 2 outputs and 1 inputs/)
+    assert.throws(() => build('Width = TickDifference(0)'), /Expected 1 outputs and 2 inputs/)
+})

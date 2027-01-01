@@ -193,6 +193,56 @@ E78 uses eTPU captures in the synchronized timer timebase. Software
 schedulers use the timer callback execution ticks. Both are 32-bit
 wrapping timestamps. An individual edge at tick zero is valid.
 
+Initialize `LastClose` to the scheduler's startup value. Run the comparison
+after the scheduler writes its ticks and before copying the new value.
+
+```efig
+on Startup {
+    LastClose = StaticVariable { Type: "UINT32", Value: 0 }
+}
+
+on Loop {
+    // Run the scheduler here to populate OpenTick and CloseTick.
+    NewPulse = NotEqual(LastClose, CloseTick)
+    LastClose = Copy(CloseTick)
+    WidthTicks = TickDifference(CloseTick, OpenTick)
+    WidthSeconds = TicksToSeconds(WidthTicks)
+}
+```
+
+`Copy(input)` assigns the current value and type to the destination.
+The destination holds that snapshot until the next assignment. When
+migrating from `Previous`, initialize the destination explicitly and move
+the copy after the last use of the old value, or before the producer
+updates the input. Recompile the edited program for the new firmware.
+
+`TickDifference(end, start)` subtracts two unsigned 32-bit ticks modulo
+2³² without reading a clock. The elapsed time must be under one full
+timer period. Use `DeltaTime` for elapsed seconds between successive calls.
+
+## Engine revolutions and cycles
+
+```efig
+Revolutions, Cycles = EngineCycleCounter(EnginePositionId)
+Bank = Modulo(Cycles, 2)
+```
+
+Call the counter on every fresh engine position, including stopped and
+unsynchronized readings. It seeds at zero and counts forward crossings
+of crank zero. Every two crossings count as one four-stroke cycle. Both
+outputs are unsigned 32-bit counts. A stopped engine, lost position sync
+or nonfinite position or speed resets both counts. Gaining or losing cam
+sync alone preserves the count.
+
+Keep successive readings less than 180 crank degrees apart so the counter
+can distinguish a forward crossing from a backward correction. It ignores
+duplicate and out-of-order ticks and cannot recover missed revolutions.
+
+`Modulo(value, period)` wraps with the sign of the period, so
+`Modulo(-10, 360)` returns 350. Integer results use the period's type.
+Floating-point operands promote the result to float or double as in
+`Divide`. A zero or nonfinite period returns NaN.
+
 ## Timing and feedback
 
 [Controls.efig](../examples/Controls.efig) runs a simulated speed trace without

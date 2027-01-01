@@ -139,6 +139,8 @@ define(10040, 'MovingAverage', 'oi', samples, sampleWindow(1))
 define(10041, 'MovingMinimum', 'oi', samples, sampleWindow(1))
 define(10042, 'MovingMaximum', 'oi', samples, sampleWindow(1))
 define(10043, 'MaximumDelta', 'ooi', samples, sampleWindow(2))
+define(10045, 'Modulo', 'oii')
+define(10046, 'Copy', 'oi')
 
 const pin = { Pin: u16 }
 const pwm = { Pin: u16, MinFrequency: u16 }
@@ -280,6 +282,7 @@ define(20035, 'DeltaTime', 'oi', {}, {
         put(f, period)
     }
 })
+define(20036, 'TickDifference', 'oii')
 
 define(30001, 'ReluctorGM24x', 'oii')
 define(30002, 'ReluctorUniversal1x', 'oii', { Mode: u8, First: f }, {
@@ -331,6 +334,7 @@ define(40013, 'EngineScheduleAngles', 'iii', { AngularDeviation: f }, {
         if (new Set(cycle).size !== cycle.length) throw new Error('Duplicate cycle angle')
     }
 })
+define(40014, 'EngineCycleCounter', 'ooi')
 
 export function signatureFor(spec, config, children) {
     let shared = ''
