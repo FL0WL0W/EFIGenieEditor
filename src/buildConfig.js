@@ -3,27 +3,24 @@ import VariableRegistry from "./VariableRegistry"
 import { GetUnitFromName } from "./UI/UIUnit"
 import Calculation_Formula from "./Calculation/Calculation_Formula"
 import { getCANBaseBytes } from "./CAN/CANPayload"
+import Pinouts from "./Pinouts/Pinouts"
+import { missingRequirements } from "./CylinderAirmass/requirements"
+import { bindBanks } from "./Top/cylinderTiming"
+
+const defaultAlignment = {
+    INT8: 1, INT16: 2, INT32: 4, INT64: 8,
+    UINT8: 1, UINT16: 2, UINT32: 4, UINT64: 8,
+    BOOL: 1, FLOAT: 4, DOUBLE: 8
+}
 
 export default function buildConfig(obj, processorDefinition) {
-    processorDefinition ??= [
-        { type: `INT8`, align: 1, endian: `little` },
-        { type: `INT16`, align: 2, endian: `little` },
-        { type: `INT32`, align: 4, endian: `little` },
-        { type: `INT64`, align: 8, endian: `little` },
-        { type: `BOOL`, align: 1, endian: `little` },
-        { type: `UINT8`, align: 1, endian: `little` },
-        { type: `UINT16`, align: 2, endian: `little` },
-        { type: `UINT32`, align: 4, endian: `little` },
-        { type: `UINT64`, align: 8, endian: `little` },
-        { type: `FLOAT`, align: 4, endian: `little` },
-        { type: `DOUBLE`, align: 8, endian: `little` },
-    ]
-    for(var index in processorDefinition) {
-        var type = types.find(x => x.type == processorDefinition[index].type)
-        if(type){
-            type.align = processorDefinition[index].align ?? 1
-            type.endian = processorDefinition[index].endian ?? `little`
-        }
+    processorDefinition ??= []
+    for (const type of types) {
+        const alignment = defaultAlignment[type.type]
+        if (alignment === undefined) continue
+        const setting = processorDefinition.find(entry => entry.type === type.type)
+        type.align = setting?.align ?? alignment
+        type.endian = setting?.endian ?? `little`
     }
     const typeInfo = types.find(x => x.type === obj.type)
     return typeInfo.toArrayBuffer.call(obj, obj.endian ?? typeInfo.endian, processorDefinition)
@@ -93,7 +90,8 @@ let EngineFactoryIDs = {
     EngineParameters: 5,
     ScheduleIgnition: 6,
     ScheduleInjection: 7,
-    InjectorDeadTime: 8
+    InjectorDeadTime: 8,
+    ScheduleAngles: 13
 }
 
 Uint8Array.prototype.toHex = function() { // buffer is an ArrayBuffer
@@ -152,11 +150,9 @@ ArrayBuffer.prototype.pad = function(bytes, padByte) {
     return this.concatArray(new Uint8Array(array).buffer)
 }
 
-ArrayBuffer.prototype.align = function(align, padByte) {
-    if(this.byteLength % align > 0){
-        return this.pad(align - (this.byteLength % align), padByte)
-    }
-    return this
+ArrayBuffer.prototype.align = function(align, padByte, baseOffset = 0) {
+    const remainder = (baseOffset + this.byteLength) % align
+    return remainder ? this.pad(align - remainder, padByte) : this
 }
 
 function isEmptyObject(obj) {
@@ -296,6 +292,48 @@ function Calculation_Math(mathFactoryId, inputs = 2) {
     return Packagize({ type: `definition`, value: [ { type: `UINT32`, value: OperationArchitectureFactoryIDs.Offset + mathFactoryId } ]}, this)
 }
 
+function engineSensor(sensor, name, unit) {
+    const outputVariables = [{ name: `EngineParameters.${name}`, unit }]
+    const calibration = sensor.calculation?.calibration
+    if (!calibration)
+        return { ...sensor, type: `CalculationOrVariableSelection`, outputVariables }
+
+    return {
+        type: `Input`,
+        outputVariables,
+        rawConfig: { ...sensor, outputUnits: calibration.inputUnits },
+        translationConfig: calibration
+    }
+}
+
+function scheduleAirSensors(rows, samples) {
+    // EngineScheduleAngles expects unique firing TDCs in a 720-degree cycle.
+    const angles = [...new Set(rows.map(({ TDC }) => {
+        if (!Number.isFinite(TDC)) throw new RangeError(`Invalid cylinder TDC for air sampling`)
+        const angle = Math.fround((TDC % 720 + 720) % 720)
+        return angle === 720 ? 0 : angle
+    }))]
+    if (!angles.length) throw new RangeError(`Air sampling requires cylinder TDCs`)
+
+    const offset = { name: `AirSampleAngle`, unit: `°` }
+    const delay = { name: `AirSampleDelay`, unit: `s` }
+    return [
+        { type: `Calculation_Static`, value: -270, outputVariables: [offset] },
+        { type: `Calculation_Static`, value: 0, outputVariables: [delay] },
+        {
+            type: `Package`,
+            inputVariables: [{ name: `EnginePositionId`, type: `EnginePosition` }, offset, delay],
+            value: [
+                { type: `UINT32`, value: EngineFactoryIDs.Offset + EngineFactoryIDs.ScheduleAngles },
+                { type: `FLOAT`, value: 0 }, // angular deviation
+                { type: `UINT32`, value: angles.length },
+                { type: `FLOAT`, value: angles },
+                { type: `Group`, value: samples }
+            ]
+        }
+    ]
+}
+
 function ReluctorTemplate(definition) {
     const recordVariable = { name: this.outputVariables?.[0]?.name, type: `Record` }
     return { type: `Group`, value: [
@@ -336,28 +374,21 @@ function toDefinition() {
     return { type: `definition`, value: definitions, types: this.types }
 }
 function toArrayBuffer() {
-    let definition = toDefinition.call(this)
-    var buffer = new ArrayBuffer()
-    for(var index in definition.value){
-        if(definition.value[index] == undefined)
-            continue
-        var typeInfo = definition.types.find(x => x.type === definition.value[index].type)
+    return encodeDefinition(toDefinition.call(this), 0)
+}
 
-        //align
-        var align = definition.value[index].align
-        if(align == undefined && typeInfo != undefined){
-            align = typeInfo.align
-        }
-        if(align) {
-            buffer = buffer.align(align, 0)
-        }
+function encodeDefinition(definition, baseOffset) {
+    let buffer = new ArrayBuffer()
+    for (const field of definition.value) {
+        if (field == undefined) continue
+        const typeInfo = definition.types.find(x => x.type === field.type)
+        const align = field.align ?? typeInfo?.align
+        if (align) buffer = buffer.align(align, 0, baseOffset)
 
-        var toArrayBuffer = definition.value[index].toArrayBuffer
-        if(toArrayBuffer == undefined && typeInfo != undefined && definition.value[index].type !== `definition`){
-            toArrayBuffer = typeInfo.toArrayBuffer
-        }
-        if(toArrayBuffer != undefined){
-            buffer = buffer.concatArray(toArrayBuffer.call(definition.value[index], definition.value[index].endian ?? typeInfo?.endian))
+        const encode = field.toArrayBuffer ?? (field.type !== `definition` ? typeInfo?.toArrayBuffer : undefined)
+        if (encode) {
+            const offset = baseOffset + buffer.byteLength
+            buffer = buffer.concatArray(encode.call(field, field.endian ?? typeInfo?.endian, offset))
         }
     }
     return buffer
@@ -395,21 +426,32 @@ function buildTune(_, processorDefinition) {
             operationIndices.set(id.value, operationIndices.size)
         }
         // Resolve variable IDs before later groups reuse temporary names.
-        const payload = toArrayBuffer.call({ value, types: this.types }).align(4, 0)
-        const words = bits / 32 + payload.byteLength / 4
-        if (words >= 2 ** sizeBits) throw new RangeError(`Operation ${id.value} needs ${words} words including its children, exceeding ${sizeBits} size bits`)
-        const packed = (BigInt(operationIndices.get(id.value)) << BigInt(sizeBits)) | BigInt(words)
-        const header = wordType.toArrayBuffer.call({ value: bits === 32 ? Number(packed) : packed }, wordType.endian)
-        return { align: 4, toArrayBuffer: () => header.concatArray(payload) }
+        const fields = toDefinition.call({ value, types: this.types })
+        if (id.value === OperationArchitectureFactoryIDs.Offset + OperationArchitectureFactoryIDs.Group) {
+            // Count emitted children after flattening groups and omitting disabled operations.
+            const count = fields.value.filter(child => child != undefined).length
+            fields.value.unshift({ type: `UINT32`, value: count })
+        }
+        return { align: 4, toArrayBuffer(_, offset) {
+            const payload = encodeDefinition(fields, offset + bits / 8).align(4, 0)
+            const words = bits / 32 + payload.byteLength / 4
+            if (words >= 2 ** sizeBits) throw new RangeError(`Operation ${id.value} needs ${words} words including its children, exceeding ${sizeBits} size bits`)
+            const packed = (BigInt(operationIndices.get(id.value)) << BigInt(sizeBits)) | BigInt(words)
+            const header = wordType.toArrayBuffer.call({ value: bits === 32 ? Number(packed) : packed }, wordType.endian)
+            return header.concatArray(payload)
+        }}
     }}
-    const instructions = toArrayBuffer.call({ value: [this], types: [...types, instruction] })
+    // Resolve all IDs first. The ID list determines where the first instruction starts.
+    const definitions = toDefinition.call({ value: [this], types: [...types, instruction] })
     const header = [
         BuildRegister.VariableIncrement ?? 0,
-        0x45010000 | (indexBits << 8) | sizeBits, // E, version 1, index bits, size bits
+        0x45030000 | (indexBits << 8) | sizeBits, // E, version 3, index bits, size bits
         operationIndices.size,
         ...operationIndices.keys()
     ]
-    const payload = uint32ArrayBuffer(header).concatArray(instructions)
+    const headerBytes = uint32ArrayBuffer(header)
+    const instructions = encodeDefinition(definitions, 4 + headerBytes.byteLength) // include the length word
+    const payload = headerBytes.concatArray(instructions)
     const tune = uint32ArrayBuffer(payload.byteLength).concatArray(payload)
 
     const metadata = gzip(new TextEncoder().encode(JSON.stringify(BuildRegister.variableReferences))).buffer
@@ -449,10 +491,12 @@ let types = [
     }},
     { type: `Package`, standalone: true, toDefinition() {
         const variables = [...(this.outputVariables ?? []), ...(this.inputVariables ?? [])]
+        if (variables.length > 255) throw new RangeError('A package can contain at most 255 variable IDs')
         return { type: `Instruction`, value: [
             { type: `UINT32`, value: OperationArchitectureFactoryIDs.Offset + OperationArchitectureFactoryIDs.Package },
-            { type: `Instruction`, value: this.value },
-            ...variables.map(variable => ({ type: `VariableId`, value: variable ?? 0 }))
+            { type: `UINT32`, value: variables.length },
+            ...variables.map(variable => ({ type: `VariableId`, value: variable ?? 0 })),
+            { type: `Instruction`, value: this.value }
         ]}
     }},
     { type: `Group`, standalone: true, toDefinition() {
@@ -510,8 +554,8 @@ let types = [
         var typeID = GetTypeId(type)
         return Packagize({ type: `definition`, value: [ 
             { type: `UINT32`, value: OperationArchitectureFactoryIDs.Offset + OperationArchitectureFactoryIDs.Static},
-            { type: `UINT8`, value: typeID }, //typeid
-            { type: type, value: this.value, align: 4 } // Value follows the padded type byte
+            { type: `UINT8`, value: [typeID, 0, 0, 0] },
+            { type, value: this.value }
         ]}, this)
     }},
     { type: `Calculation_Counter`, toDefinition() {
@@ -613,14 +657,20 @@ let types = [
         const parameters = Calculation_Formula.parametersFromFormula(this.formula)
 
         const operations = Calculation_Formula.parseFormula(this.formula, parameters)
-        if(operations.length == 0 || (operations.length == 1 && operations[0].operator == undefined)) 
-            return { ...this.parameterValues[parameters[0]], type: `CalculationOrVariableSelection`, outputVariables: this.outputVariables }
+        if(operations.length == 0 || (operations.length == 1 && operations[0].operator == undefined)) {
+            const source = this.parameterValues[parameters[0]]
+            if (this.angleSample && source?.selection?.unit && this.outputVariables[0].unit)
+                return { type: `Calculation_UnitConversion`, inputVariables: [source.selection], outputVariables: this.outputVariables }
+            return { ...source, angleSample: this.angleSample, type: `CalculationOrVariableSelection`, outputVariables: this.outputVariables }
+        }
         var group  = { 
             type: `Group`, 
             value: []
         }
         
         let resultName = this.outputVariables?.[0]?.name
+        // The timer can interrupt a foreground formula between uses of temp0.
+        const temporary = name => this.angleSample ? `${resultName}_${name}` : name
         let parameterMap = {}
         let tempIndex = Math.max(...parameters.filter(p => p.indexOf(`temp`) === 0).map(p => parseInt(p.substring(4))), -1) + 1
         parameters.forEach(parameter => { 
@@ -640,22 +690,22 @@ let types = [
                     parameterMap[parameter] = { name: `temp${tempIndex++}` }
                 }
             } else {
-                const name = parameter.indexOf(`temp`) === 0 ? parameter : `${resultName}_${parameter}`
+                const name = parameter.indexOf(`temp`) === 0 ? temporary(parameter) : `${resultName}_${parameter}`
                 parameterMap[parameter] = { name: name.substring(0, name.indexOf(`(`) !== -1? name.indexOf(`(`) : name.length) }
             }
-            group.value.push({ ...parameterValue, type: `CalculationOrVariableSelection`, outputVariables: [ parameterMap[parameter] ] })
+            group.value.push({ ...parameterValue, angleSample: this.angleSample, type: `CalculationOrVariableSelection`, outputVariables: [ parameterMap[parameter] ] })
         })
         operations.forEach(operation => {
             operation.parameters.forEach(parameter => { 
                 if(parameterMap[parameter] !== undefined)
                     return
-                parameterMap[parameter] = { name: parameter }
+                parameterMap[parameter] = { name: temporary(parameter) }
             })
         })
         parameterMap[`self`] = this.outputVariables[0]
         for(let operationIndex in operations) {
             let operation = operations[operationIndex]
-            let operationValue = { outputVariables: operation.resultInto === `return`? this.outputVariables : [ { name: operation.resultInto } ] }
+            let operationValue = { outputVariables: operation.resultInto === `return`? this.outputVariables : [ { name: temporary(operation.resultInto) } ] }
             if(operation.operator === `s`) {
                 operationValue.type = `Calculation_Static`
                 operationValue.value = operation.parameters[0]
@@ -977,12 +1027,12 @@ let types = [
     { type: `Input`, toDefinition() {
         if(this.translationConfig == undefined)
             return
-        const translationOutputVariable = { name: `Inputs.${this.name}`, unit: this.translationConfig.outputUnits?.[0], type: this.translationConfig.outputTypes?.[0] }
+        const translationOutputVariable = this.outputVariables?.[0] ?? { name: `Inputs.${this.name}`, unit: this.translationConfig.outputUnits?.[0], type: this.translationConfig.outputTypes?.[0] }
 
         if((this.translationConfig.inputTypes?.length ?? 0) === 0 && (this.translationConfig.inputUnits?.length ?? 0) === 0)
             return { ...this.translationConfig, type: `CalculationOrVariableSelection`, outputVariables: [ translationOutputVariable ] }
 
-        const rawOutputVariable = { name: `Inputs.${this.name}`, unit: this.rawConfig.outputUnits?.[0], type: this.rawConfig.outputTypes?.[0] }
+        const rawOutputVariable = { name: translationOutputVariable.name, unit: this.rawConfig.outputUnits?.[0], type: this.rawConfig.outputTypes?.[0] }
 
         this.rawConfig = { ...this.rawConfig, type: `CalculationOrVariableSelection`, outputVariables: [ rawOutputVariable ] }
         
@@ -1001,9 +1051,27 @@ let types = [
     { type: `CylinderAirmass_AlphaN`, outputUnits: [`g`], toDefinition() {
         return { ...this.Airmass, type: `CalculationOrVariableSelection`, outputVariables: this.outputVariables }
     }},
+    { type: `CylinderAirmass_MAF`, toDefinition() {
+        // Four-stroke engines have RPM * cylinders / 120 intake events per second.
+        const scaledFlow = { name: `temp0` }
+        const speed = { name: `EngineParameters.Engine Speed`, unit: `RPM` }
+        return { type: `Group`, value: [
+            { type: `Calculation_Static`, value: 120 / this.Count, outputVariables: [scaledFlow] },
+            { type: `Calculation_Multiply`, outputVariables: [scaledFlow],
+                inputVariables: [{ name: `EngineParameters.Mass Air Flow`, unit: `g/s` }, scaledFlow] },
+            // Clear stale charge on loss of sync and never divide by stopped-engine RPM.
+            { type: `Calculation_Static`, value: 0, outputVariables: this.outputVariables },
+            { type: `Package`, inputVariables: [
+                { name: `EngineSyncedId`, type: `bool` }, this.outputVariables[0], scaledFlow, speed
+            ], value: [
+                { type: `UINT32`, value: OperationArchitectureFactoryIDs.Offset + OperationArchitectureFactoryIDs.ConditionExecute },
+                { type: `Instruction`, value: [{ type: `UINT32`, value: OperationArchitectureFactoryIDs.Offset + OperationArchitectureFactoryIDs.Divide }] }
+            ]}
+        ]}
+    }},
     { type: `CylinderAirmass_SpeedDensity`, outputUnits: [`g`], toDefinition() {
         this.inputVariables = [ 
-            { name: `EngineParameters.Cylinder Air Temperature`, unit: `C` },
+            { name: `EngineParameters.Cylinder Air Temperature`, unit: `°C` },
             { name: `EngineParameters.Manifold Absolute Pressure`, unit: `Bar` },
             { name: `EngineParameters.Volumetric Efficiency`, unit: `[0.0-1.0]` }
         ]
@@ -1013,9 +1081,15 @@ let types = [
         ]}, this)
     }},
     { type: `InjectorPulseWidth_DeadTime`, outputUnits: [`s`], toDefinition() {
+        const fuelMass = this.FuelMass?.selection
+            ? { name: `${this.prefix}.Injector Fuel Mass`, unit: `g` }
+            : { name: `FuelParameters.Cylinder Fuel Mass`, unit: `g` }
         return { type: `Group`, value: [
-            { ...this.FlowRate, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `FuelParameters.Injector Flow Rate`, unit: `g/s` } ] },
-            { ...this.DeadTime, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `FuelParameters.Injector Dead Time`, unit: `s` } ] },
+            ...(this.FuelMass?.selection ? [
+                { ...this.FuelMass, type: `CalculationOrVariableSelection`, outputVariables: [ fuelMass ] }
+            ] : []),
+            { ...this.FlowRate, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `${this.prefix}.Injector Flow Rate`, unit: `g/s` } ] },
+            { ...this.DeadTime, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `${this.prefix}.Injector Dead Time`, unit: `s` } ] },
             //Store a value of 2 into the temporary variable which will be used for SquirtsPerCycle (2 squirts per cycle default)
             { type: `Calculation_Static`, value: 2, outputVariables: [ { name: `SquirtsPerCycle` } ] },//static value of 2
             //Subtract 1 to temporary variable if Engine is running sequentially. This will be used for SquirtsPerCycle (1 squirts per cycle when sequential)
@@ -1034,9 +1108,9 @@ let types = [
                 ...this,
                 inputVariables: [ 
                     { name: `SquirtsPerCycle` },
-                    { name: `FuelParameters.Cylinder Fuel Mass`, unit: `g` },
-                    { name: `FuelParameters.Injector Flow Rate`, unit: `g/s` },
-                    { name: `FuelParameters.Injector Dead Time`, unit: `s` }
+                    fuelMass,
+                    { name: `${this.prefix}.Injector Flow Rate`, unit: `g/s` },
+                    { name: `${this.prefix}.Injector Dead Time`, unit: `s` }
                 ]
             })
         ]}
@@ -1061,8 +1135,8 @@ let types = [
                     value: [ 
                         { type: `UINT32`, value: EngineFactoryIDs.Offset + EngineFactoryIDs.ScheduleInjection }, //factory id
                         { type: `FLOAT`, value: this.TDC }, //tdc
-                        { type: `UINT8`, value: this.InjectAt },
-                        { ...this, type: `CalculationOrVariableSelection` },
+                        { type: `UINT8`, value: this.injectAt },
+                        { ...this, type: `Output_Digital` },
                     ],
                     outputVariables: [ 
                         { name: `temp0` }, //store in temp variable
@@ -1070,9 +1144,9 @@ let types = [
                     ],
                     inputVariables: [
                         { name: `EnginePositionId`, type: `EnginePosition` },
-                        { name: `FuelParameters.Injector Enable`, type: `bool` },
-                        { name: `FuelParameters.Injector Pulse Width`, unit: `s` },
-                        { name: `FuelParameters.Injector Position`, unit: `°` }
+                        { name: `${this.prefix}.Injector Enable`, type: `bool` },
+                        { name: `${this.prefix}.Injector Pulse Width`, unit: `s` },
+                        { name: `${this.prefix}.Injector Position`, unit: `°` }
                     ]
                 }]}
             }},
@@ -1091,9 +1165,9 @@ let types = [
             }}, 
             { type: `Fuel_InjectorProperties`, toDefinition() {
                 return { type: `Group`, value: [
-                    { ...this.InjectorEnable, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `FuelParameters.Injector Enable`, type: `bool` } ] }, 
-                    { ...this.InjectorPulseWidth, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `FuelParameters.Injector Pulse Width`, unit: `s` } ] }, 
-                    { ...this.InjectorPosition, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `FuelParameters.Injector Position`, unit: `°` } ] }, 
+                    { ...this.InjectorEnable, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `${this.prefix}.Injector Enable`, type: `bool` } ] },
+                    { ...this.InjectorPulseWidth, prefix: this.prefix, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `${this.prefix}.Injector Pulse Width`, unit: `s` } ] },
+                    { ...this.InjectorPosition, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `${this.prefix}.Injector Position`, unit: `°` } ] },
                 ]}
             }}, 
             { type: `Fuel_InjectorOutputs`, toDefinition() {
@@ -1119,8 +1193,9 @@ let types = [
                     type: `Package`,
                     value: [ 
                         { type: `UINT32`, value: EngineFactoryIDs.Offset + EngineFactoryIDs.ScheduleIgnition }, //factory id
-                        { type: `FLOAT`, value: this.TDC }, //tdc
-                        { ...this, type: `CalculationOrVariableSelection` },
+                        { type: `UINT32`, value: this.angles.length },
+                        { type: `FLOAT`, value: this.angles },
+                        { ...this, type: `Output_Digital` },
                     ],
                     outputVariables: [ 
                         { name: `temp0` }, //store in temp variable
@@ -1128,19 +1203,19 @@ let types = [
                     ],
                     inputVariables: [
                         { name: `EnginePositionId`, type: `EnginePosition` },
-                        { name: `IgnitionParameters.Ignition Enable`, type: `bool` },
-                        { name: `IgnitionParameters.Ignition Dwell`, unit: `s` },
-                        { name: `IgnitionParameters.Ignition Advance`, unit: `°` },
-                        { name: `IgnitionParameters.Ignition Dwell Deviation`, unit: `s` }
+                        { name: `${this.prefix}.Ignition Enable`, type: `bool` },
+                        { name: `${this.prefix}.Ignition Dwell`, unit: `s` },
+                        { name: `${this.prefix}.Ignition Advance`, unit: `°` },
+                        { name: `${this.prefix}.Ignition Dwell Deviation`, unit: `s` }
                     ]
                 }]}
             }},
             { type: `Ignition_IgnitionProperties`, toDefinition() {
                 return { type: `Group`, value: [
-                    { ...this.IgnitionEnable, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `IgnitionParameters.Ignition Enable`, type: `bool` } ] }, 
-                    { ...this.IgnitionAdvance, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `IgnitionParameters.Ignition Advance`, unit: `°` } ] },
-                    { ...this.IgnitionDwell, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `IgnitionParameters.Ignition Dwell`, unit: `s` } ] },
-                    { ...this.IgnitionDwellDeviation, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `IgnitionParameters.Ignition Dwell Deviation`, unit: `s` } ] },
+                    { ...this.IgnitionEnable, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `${this.prefix}.Ignition Enable`, type: `bool` } ] },
+                    { ...this.IgnitionAdvance, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `${this.prefix}.Ignition Advance`, unit: `°` } ] },
+                    { ...this.IgnitionDwell, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `${this.prefix}.Ignition Dwell`, unit: `s` } ] },
+                    { ...this.IgnitionDwellDeviation, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `${this.prefix}.Ignition Dwell Deviation`, unit: `s` } ] },
                 ]}
             }},
             { type: `Ignition_IgnitionOutputs`, toDefinition() {
@@ -1159,12 +1234,32 @@ let types = [
         }
     }},
     { type: `Engine`, toDefinition() {
+        const cylinders = this.value.find(item => item.Cylinders)?.Cylinders
+        const sensors = this.value.find(item => item.EngineSensors)?.EngineSensors
+        const sampledInputs = this.sampledInputs
         return { 
             types : [{ type: `Engine_EngineSensors`, toDefinition() {
+                const cams = (this.AdditionalCams ?? []).filter(cam => cam.selection)
+                const pins = new Set([this.CrankPosition?.calculation?.pin, this.CamPosition?.calculation?.pin])
+                const ids = new Set()
+                for (const cam of cams) {
+                    const pin = cam.calculation?.pin
+                    if (!Number.isInteger(cam.Id) || cam.Id < 2 || ids.has(cam.Id))
+                        throw new Error(`Invalid cam sensor number ${cam.Id}`)
+                    if (pin == null || pin === 0xffff || pins.has(pin))
+                        throw new Error(`Cam Position ${cam.Id} needs a separate input pin`)
+                    pins.add(pin)
+                    ids.add(cam.Id)
+                }
                 let group = { type: `Group`, value: [
                     { ...this.CrankPosition, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `EngineParameters.Crank Position`, type: `ReluctorResult` } ] },
                     { ...this.CamPosition, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `EngineParameters.Cam Position`, type: `ReluctorResult` } ] },
         
+                    ...cams.map(cam => ({
+                        ...cam, type: `CalculationOrVariableSelection`,
+                        outputVariables: [{ name: `EngineParameters.Cam Position ${cam.Id}`, type: `ReluctorResult` }]
+                    })),
+
                     //CalculateEnginePosition
                     { 
                         type: `Package`,
@@ -1193,17 +1288,28 @@ let types = [
                     }
                 ]}
         
-                if(this.ManifoldAbsolutePressure !== undefined) {
-                    group.value.push({ ...this.ManifoldAbsolutePressure, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `EngineParameters.Manifold Absolute Pressure`, unit: `Bar` } ] })
+                if (this.ThrottlePosition)
+                    group.value.push(engineSensor(this.ThrottlePosition, `Throttle Position`, `[0.0-1.0]`))
+                if (this.CylinderAirTemperature)
+                    group.value.push(engineSensor(this.CylinderAirTemperature, `Cylinder Air Temperature`, `°C`))
+                const samples = sampledInputs.map(input => ({ ...input, type: `Input` }))
+                for (const [sensor, name, unit] of [
+                    [this.ManifoldAbsolutePressure, `Manifold Absolute Pressure`, `Bar`],
+                    [this.MassAirFlow, `Mass Air Flow`, `g/s`]
+                ]) {
+                    if (!sensor?.selection) continue
+                    const operation = engineSensor(sensor, name, unit)
+                    if (sensor.selection === `Calculation_Static`) {
+                        // Fixed values are available even before the first crank edge.
+                        group.value.push(operation)
+                    } else if (sensor.selection.name && !sampledInputs.some(input => `Inputs.${input.name}` === sensor.selection.name)) {
+                        // Snapshot an externally produced signal instead of aliasing its live value.
+                        samples.push({ type: `Calculation_UnitConversion`, inputVariables: [sensor.selection], outputVariables: operation.outputVariables })
+                    } else {
+                        samples.push({ ...operation, angleSample: true })
+                    }
                 }
-                
-                if(this.ThrottlePosition !== undefined) {
-                    group.value.push({ ...this.ThrottlePosition, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `EngineParameters.Throttle Position`, unit: `[0.0-1.0]` } ] })
-                }
-
-                if(this.CylinderAirTemperature !== undefined) {
-                    group.value.push({ ...this.CylinderAirTemperature, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `EngineParameters.Cylinder Air Temperature`, unit: `C` } ] })
-                }
+                if (samples.length) group.value.push(...scheduleAirSensors(cylinders.Rows, samples))
                 return group
             }},
             { type: `Engine_EngineCalculations`, toDefinition() {
@@ -1213,7 +1319,15 @@ let types = [
                     group.value.push({ ...this.VolumetricEfficiency, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `EngineParameters.Volumetric Efficiency`, unit: `[0.0-1.0]` } ] })
                 }
                 
-                group.value.push({ ...this.CylinderAirmass, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `EngineParameters.Cylinder Air Mass`, unit: `g` } ] })
+                const air = this.CylinderAirmass
+                const missing = missingRequirements(air.selection, key => (sensors?.[key] ?? this[key])?.selection)
+                if (missing.length) throw new Error(`Cylinder air mass requires ${missing.join(`, `)}`)
+                if (air.selection === `CylinderAirmass_AlphaN` && !air.calculation?.Airmass?.selection)
+                    throw new Error(`Alpha N requires an air mass calculation`)
+                let calculation = air.calculation
+                if (air.selection === `CylinderAirmass_SpeedDensity`) calculation = { CylinderVolume: cylinders.CylinderVolume }
+                if (air.selection === `CylinderAirmass_MAF`) calculation = { Count: cylinders.Count }
+                group.value.push({ ...air, calculation, type: `CalculationOrVariableSelection`, outputVariables: [ { name: `EngineParameters.Cylinder Air Mass`, unit: `g` } ] })
 
                 return group
             }}, 
@@ -1221,7 +1335,7 @@ let types = [
                 return { ...this, type: `GenericCalculation`, outputVariables: [ { name: `EngineParameters.` } ] }
             }}],
             type: `ConfigList`, 
-            value: this.value,
+            value: this.value.filter(item => !item.Cylinders),
             itemType: `Engine_GenericCalculation`,
             staticItems: [
                 { name: `EngineSensors`, type: `Engine_EngineSensors` },
@@ -1252,6 +1366,17 @@ let types = [
     { type: `TopEngine`, toDefinition() {
         BuildRegister = new VariableRegistry()
         BuildRegister.CreateIfNotFound = true;
+        const rows = this.Engine.find(item => item.Cylinders)?.Cylinders.Rows ?? []
+        // Existing tunes can reference a named input. Move its acquisition into
+        // the timer group once, keeping the original name for tables and logging.
+        const sensors = this.Engine.find(item => item.EngineSensors)?.EngineSensors
+        const sources = [sensors?.ManifoldAbsolutePressure, sensors?.MassAirFlow].map(sensor => sensor?.selection?.name)
+        const sampledInputs = this.Inputs.filter(input => sources.includes(`Inputs.${input.name}`) &&
+            input.translationConfig?.selection !== `Calculation_Static`)
+        const pinOut = Pinouts[this.TargetDevice]
+        const usedPins = new Map()
+        const fuel = bindBanks(this.Fuel, `Injector`, rows, pinOut, usedPins)
+        const ignition = bindBanks(this.Ignition, `Ignition`, rows, pinOut, usedPins)
         return { type: `definition`, value: [
             //inputs
             { type: `Group`, value: [
@@ -1259,9 +1384,9 @@ let types = [
                     value: [{ type: `UINT32`, value: EmbeddedOperationsFactoryIDs.Offset + EmbeddedOperationsFactoryIDs.GetTick }], //GetTick factory ID
                     outputVariables: [ { name: `CurrentTick`, type: `tick` } ]
                 }, 
-                { type: `Inputs`, value: this.Inputs }, 
+                { type: `Inputs`, value: this.Inputs.filter(input => !sampledInputs.includes(input)) },
                 this.CANAvailable? { type: `CAN`, value: this.CAN } : undefined,
-                { type: `Engine`, value: this.Engine },
+                { type: `Engine`, value: this.Engine, sampledInputs },
             ]},
 
             //preSync
@@ -1275,8 +1400,8 @@ let types = [
 
             //main loop execute
             { type: `Group`, value: [ 
-                { type: `Fuel`, value: this.Fuel },
-                { type: `Ignition`, value: this.Ignition }
+                { type: `Fuel`, value: fuel },
+                { type: `Ignition`, value: ignition }
             ]},
         ]}
     }, toArrayBuffer: buildTune },

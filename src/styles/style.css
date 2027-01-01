@@ -864,6 +864,7 @@ span.disabled {
 label:has(.ui.text.genericCalculationName:disabled)::before {
     content: attr(label);
 }
+.ui.text.bank-name,
 .ui.text.enumEntryLabel,
 .ui.text.enumName,
 .ui.text.canParseDataName,
@@ -1323,8 +1324,106 @@ select .pinconflict{
     width: fit-content;
 }
 
-.ui.number.tdc {
-    width: 3em;
+.itemContainer .item .engine-sensor-settings {
+    min-height: 0;
+    width: auto;
+    margin: 2px 0 6px 16px;
+}
+
+.engine-sensor-settings label:not(.w3-button) {
+    min-width: 236px;
+}
+
+.engine-cylinders > label,
+.cylinder-rows label {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.25em;
+    margin: 0;
+}
+
+.engine-cylinders > label > span:first-child {
+    flex: 0 0 11em;
+}
+
+.cylinder-rows {
+    font: bold 16px Arial;
+    display: grid;
+    column-gap: 0.25em;
+    align-items: center;
+    margin-top: 0.25em;
+}
+
+.cylinder-number {
+    text-align: left;
+    padding-right: 0.5em;
+}
+
+.cylinder-row .ui.number {
+    width: 4.5ch;
+    appearance: textfield;
+}
+
+.cylinder-row .ui.number::-webkit-inner-spin-button {
+    appearance: none;
+    margin: 0;
+}
+
+.bank-header {
+    display: flex;
+    align-items: center;
+    width: 8em;
+}
+
+.bank-header > .bank-name {
+    flex: 1;
+    min-width: 0;
+    text-overflow: ellipsis;
+}
+
+.cam-control,
+.bank-header > button {
+    background: transparent;
+    color: inherit;
+    border: 0;
+    font-size: inherit;
+    line-height: 1;
+}
+
+.output-bank {
+    display: block;
+}
+
+.output-bank + .output-bank {
+    margin-top: 0.5em;
+}
+
+.bank-headers,
+.cylinder-rows > div,
+.cylinder-row,
+.cylinder-row > .Ignition,
+.cylinder-row > .Injector {
+    display: contents;
+}
+
+.cylinder-output {
+    display: flex;
+    align-items: center;
+}
+
+.cylinder-output label {
+    gap: 0;
+}
+
+.cylinder-output .pinselect .ui.selected {
+    min-width: 0;
+    width: 7.5em;
+}
+
+.cylinder-output .pinselect .ui.context-menu {
+    min-width: 7.5em;
+    width: max-content;
 }
 
 .ui.select.inject-at .ui.selected {

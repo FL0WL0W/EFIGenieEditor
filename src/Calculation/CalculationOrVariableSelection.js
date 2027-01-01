@@ -232,7 +232,13 @@ export default class CalculationOrVariableSelection extends UITemplate {
     }
 
     #refreshReference = () => {
-        if(this.#baseReference?.name == undefined || this.selection.value == undefined) return
+        if(this.#baseReference?.name == undefined) return
+        if(this.selection.value == undefined) {
+            if (this.isConnected) VariableRegister.UnRegisterVariable(this.reference)
+            this.liveUpdate.reference = this.#reference = undefined
+            this.liveUpdate.superHidden = true
+            return
+        }
         let reference = { ...this.#baseReference, unit: this.outputUnits?.[0] ?? this.#baseReference.unit }
 
         if(reference.unit) {
@@ -307,15 +313,7 @@ export default class CalculationOrVariableSelection extends UITemplate {
                     continue
 
                 this.calculationValues[this.selection.value] = new calculations[i]()
-                this.calculationValues[this.selection.value].Setup({
-                    noParameterSelection: this.noParameterSelection,
-                    label: this.label,
-                    xLabel: this.xLabel,
-                    yLabel: this.yLabel,
-                    ...(this._outputUnits && { outputUnits: this._outputUnits }),
-                    displayUnits: this.displayUnits,
-                    calculations: this.calculations
-                })
+                this.SetupCalculation(this.calculationValues[this.selection.value])
                 if(this.calculationSaveValueCache[this.selection.value] != undefined)
                     this.calculationValues[this.selection.value].saveValue = this.calculationSaveValueCache[this.selection.value]
                 delete this.calculationSaveValueCache[this.selection.value]
@@ -324,6 +322,18 @@ export default class CalculationOrVariableSelection extends UITemplate {
                 return this.calculationValues[this.selection.value]
             }
         }
+    }
+
+    SetupCalculation(calculation) {
+        calculation.Setup({
+            noParameterSelection: this.noParameterSelection,
+            label: this.label,
+            xLabel: this.xLabel,
+            yLabel: this.yLabel,
+            ...(this._outputUnits && { outputUnits: this._outputUnits }),
+            displayUnits: this.displayUnits,
+            calculations: this.calculations
+        })
     }
 
     GetSubConfigProperty(prop) {

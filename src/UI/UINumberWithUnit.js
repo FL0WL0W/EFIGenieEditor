@@ -9,7 +9,10 @@ export default class UINumberWithUnit extends UITemplate {
     get displayUnit() { return this.displayUnitElement.value }
     set displayUnit(displayUnit) { this.displayUnitElement.value = displayUnit ?? this._valueUnit }
     get displayValue() { return this.displayValueElement.value }
-    set displayValue(displayValue) { this.displayValueElement.value = displayValue }
+    set displayValue(displayValue) {
+        this.displayValueElement.value = this.displayPrecision && Number.isFinite(displayValue)
+            ? Number(displayValue.toPrecision(this.displayPrecision)) : displayValue
+    }
 
     _valueUnit
     get valueUnit() { return this._valueUnit ?? this.displayUnit }
@@ -67,7 +70,7 @@ export default class UINumberWithUnit extends UITemplate {
         })
         this.displayValueElement = new UINumber()
         this.displayValueElement.addEventListener(`change`, () => {
-            if(this.displayValue != undefined)
+            if(!this.#updatingDisplay && this.displayValue != undefined)
                 this.#value = ConvertValueFromUnitToUnit(this.displayValue, this.displayUnit, this.valueUnit)
         })
         this.Setup(prop)
@@ -99,6 +102,7 @@ export default class UINumberWithUnit extends UITemplate {
         }
     }
 
+    #updatingDisplay = false
     UpdateDisplayValue() {
         const displayUnit = this.displayUnit
         const valueUnit = this.valueUnit
@@ -107,7 +111,9 @@ export default class UINumberWithUnit extends UITemplate {
         this.displayValueElement.min    = valueToDisplayValue(this.min)     ?? this.displayValueElement.min
         this.displayValueElement.max    = valueToDisplayValue(this.max)     ?? this.displayValueElement.max
         this.displayValueElement.step   = valueToDisplayValue(this.step)    ?? this.displayValueElement.step
-        this.displayValue               = valueToDisplayValue(value > this.max? this.max : (value < this.min? this.min : value))
+        this.#updatingDisplay = !!this.displayPrecision && !(value > this.max || value < this.min)
+        this.displayValue = valueToDisplayValue(value > this.max? this.max : (value < this.min? this.min : value))
+        this.#updatingDisplay = false
     }
 }
 customElements.define(`ui-numberwithunit`, UINumberWithUnit, { extends: `span` })

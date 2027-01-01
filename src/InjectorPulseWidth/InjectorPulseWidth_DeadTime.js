@@ -7,10 +7,18 @@ import InjectorPulseWidthConfigs from "./InjectorPulseWidthConfigs"
 export default class InjectorPulseWidth_DeadTime extends UITemplate {
     static displayName = `Dead Time`
     static outputUnits = [ `s` ]
-    static template =   `<div data-element="FlowRate"></div>` +
+    static template =   `<div data-element="FuelMass"></div>` +
+                        `<div data-element="FlowRate"></div>` +
                         `<div data-element="DeadTime"></div>` +
                         `<label>Min Injector Fuel Mass:</label><div data-element="MinInjectorFuelMass"></div>`
 
+    FuelMass = new CalculationOrVariableSelection({
+        calculations:   GenericConfigs,
+        label:          `Injector Fuel Mass`,
+        selectName:     `Cylinder Fuel Mass`,
+        outputUnits:    [ `g` ],
+        displayUnits:   [ `mg` ]
+    })
     FlowRate = new CalculationOrVariableSelection({
         calculations:   GenericConfigs,
         label:          `Injector Flow Rate`,
@@ -39,8 +47,10 @@ export default class InjectorPulseWidth_DeadTime extends UITemplate {
     get reference() { return this.#reference }
     set reference(reference) {
         this.#reference = reference
-        this.DeadTime.reference = { ...reference, name: reference?.name? `${reference.name}.Injector Dead Time` : `Injector Dead Time` }
-        this.FlowRate.reference = { ...reference, name: reference?.name? `${reference.name}.Injector Flow Rate` : `Injector Flow Rate` }
+        const prefix = reference.name.slice(0, reference.name.lastIndexOf(`.`))
+        this.FuelMass.reference = { name: `${prefix}.Injector Fuel Mass` }
+        this.DeadTime.reference = { name: `${prefix}.Injector Dead Time` }
+        this.FlowRate.reference = { name: `${prefix}.Injector Flow Rate` }
     }
 }
 InjectorPulseWidthConfigs.push(InjectorPulseWidth_DeadTime)

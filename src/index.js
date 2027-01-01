@@ -74,6 +74,7 @@ import CAN_WriteData from "./CAN/CAN_WriteData.js"
 import CAN_CRCJ1850 from "./CAN/CAN_CRCJ1850.js"
 
 import CylinderAirmass_AlphaN from "./CylinderAirmass/CylinderAirmass_AlphaN.js"
+import CylinderAirmass_MAF from "./CylinderAirmass/CylinderAirmass_MAF.js"
 import CylinderAirmass_SpeedDensity from "./CylinderAirmass/CylinderAirmass_SpeedDensity.js"
 
 import InjectorPulseWidth_DeadTime from "./InjectorPulseWidth/InjectorPulseWidth_DeadTime.js"
@@ -106,8 +107,6 @@ import MAP_GM3Bar from "./MAP/MAP_GM3Bar.js"
 import MAP_Linear from "./MAP/MAP_Linear.js"
 
 import Output_Digital from "./Output/Output_Digital.js"
-import Output_TDC from "./Output/Output_TDC.js"
-import OutputList from "./Output/OutputList.js"
 import Output_PWM from "./Output/Output_PWM.js"
 import GenericOutput_PWM from "./Output/GenericOutput_PWM.js"
 import GenericOutput_Digital from "./Output/GenericOutput_Digital.js"
@@ -125,6 +124,8 @@ import Fuel from "./Top/Fuel.js"
 import Ignition from "./Top/Ignition.js"
 import TopExpander from "./Top/TopExpander.js"
 import TopEngine from "./Top/TopEngine.js"
+import { upgradeCylinderBanks } from "./Top/cylinderTiming.js"
+import upgradeEngineSensors from "./Top/upgradeEngineSensors.js"
 
 import TPS_Linear from "./TPS/TPS_Linear.js"
 
@@ -148,6 +149,8 @@ window.addEventListener(`load`, function() {
         try {
             const saveValue = JSON.parse(config)
             if(!Pinouts[saveValue?.TargetDevice]) return false
+            upgradeCylinderBanks(saveValue)
+            upgradeEngineSensors(saveValue)
             ++configLoadVersion
             loadingConfig = true
             try {
@@ -159,7 +162,11 @@ window.addEventListener(`load`, function() {
                 document.querySelector(`#btnLoad`).value = ``
                 return true
             } finally { loadingConfig = false }
-        } catch { return false }
+        } catch (error) {
+            console.error(`Could not load configuration`, error)
+            alert(`Could not load the selected tune. Check the active configuration before burning.\n${error.message}`)
+            return false
+        }
     }
 
     const loadDefaultConfig = (targetDevice) => {
@@ -234,7 +241,7 @@ window.addEventListener(`load`, function() {
                 if(loadingConfig) return
 
                 const lastConfig = configJsonName ? window.localStorage.getItem(configJsonName) : undefined
-                if(configJsonName !== `config` && lastConfig) {
+                if(lastConfig) {
                     try {
                         if(JSON.parse(lastConfig)?.TargetDevice === targetDevice && loadConfig(lastConfig)) return
                     } catch { }
@@ -259,7 +266,8 @@ window.addEventListener(`load`, function() {
         window.localStorage.removeItem(`lastConfigName`)
     })
 
-    if(!(configJsonName !== `config` && lastConfig && loadConfig(lastConfig))) {
+    // Save can write a local tune named "config". Use the bundled file only as a fallback.
+    if(!lastConfig || !loadConfig(lastConfig)) {
         const targetDevice = Pinouts[lastTarget] ? lastTarget : undefined
         if(targetDevice) {
             loadingConfig = true
@@ -292,14 +300,13 @@ window.addEventListener(`load`, function() {
     }
     window.fileBrowser.actionButton.addEventListener(`click`, function(){
         window.fileBrowserDialog.close()
-        if(window.fileBrowser.value === undefined)
+        if(!window.fileBrowser.value?.trim())
             return
         if(window.fileBrowser.actionLabel == `Open`) {
             const config = window.localStorage.getItem(window.fileBrowser.value)
-            if(config === undefined)
+            if(!config || !loadConfig(config))
                 return
             window.localStorage.setItem(`lastConfigName`, configJsonName = window.fileBrowser.value)
-            loadConfig(config)
         }
         if(window.fileBrowser.actionLabel == `Save`) {
             window.localStorage.setItem(`lastConfigName`, configJsonName = window.fileBrowser.value)

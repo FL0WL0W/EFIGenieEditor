@@ -9,6 +9,8 @@ Pinouts.Purple_Pill_W806 = {
     Overlay: overlayURL,
     OverlayWidth: 720,
     OverlayElementHeight: 22,
+    Ignition: { pinType: 'digitalout', allowInverted: true, allowHighZ: true },
+    Injector: { pinType: 'digitalout', allowInverted: true, allowHighZ: true },
     ProcessorDefinition: [
         { type: `INT8`, align: 1, endian: `little` }, 
         { type: `INT16`, align: 2, endian: `little` },

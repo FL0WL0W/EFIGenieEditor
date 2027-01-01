@@ -1,6 +1,5 @@
+import OutputBanks from "./OutputBanks"
 import GenericCalculation from "../Calculation/GenericCalculation"
-import OutputList from "../Output/OutputList"
-import Output_TDC from "../Output/Output_TDC"
 import ConfigContainer from "./ConfigContainer"
 import ConfigList from "./ConfigList"
 import { IgnitionEnableConfigs, IgnitionAdvanceConfigs, IgnitionDwellConfigs } from "./TopConfigs"
@@ -50,21 +49,15 @@ class IgnitionProperties extends ConfigContainer{
 customElements.define(`top-ignition-properties`, IgnitionProperties, { extends: `span` })
 export default class Ignition extends ConfigList {
     constructor(prop) {
+        const banks = new OutputBanks(`Ignition`, IgnitionProperties)
         prop = { ...prop,
             staticItems: [
-                { name: `IgnitionProperties`, item: new IgnitionProperties()},
-                { name: `IgnitionOutputs`, item: new OutputList({
-                    label: `Ignition Outputs`,
-                    newOutput(i) {
-                        return new Output_TDC({
-                            label:          `Ignition ${i+1}`
-                        })
-                    }
-                })},
+                { name: `IgnitionBanks`, item: banks},
             ],
             itemConstructor: GenericCalculation
         }
         super(prop)
+        this.banks = banks
     }
 }
 customElements.define(`top-ignition`, Ignition, { extends: `div` })

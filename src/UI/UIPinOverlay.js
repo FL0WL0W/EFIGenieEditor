@@ -61,6 +61,7 @@ export default class UIPinOverlay extends HTMLDivElement {
                         this._pinSelectElements = pinSelectElements
                         let options = []
                         let selectedOption
+                        let ignitionCount = 0
                         for(let s=0; s<pinSelectElements.length; s++) {
                             let option = {
                                 name: pinSelectElements[s].name,
@@ -68,7 +69,13 @@ export default class UIPinOverlay extends HTMLDivElement {
                                 disabled: this.supportedModes.split(` `).indexOf(pinSelectElements[s].pinType) === -1
                             }
                             if(pinSelectElements[s].value == this.pin) {
-                                if(selectedOption) {
+                                if (pinSelectElements[s].outputType === `Ignition` &&
+                                    (!selectedOption || (ignitionCount && selectedOption !== `conflict` &&
+                                    pinSelectElements[selectedOption.value].bank === pinSelectElements[s].bank))) {
+                                    selectedOption ??= option
+                                    if (++ignitionCount > 1)
+                                        selectedOption.selectedName = `${pinSelectElements[s].bankName} ×${ignitionCount}`
+                                } else if(selectedOption) {
                                     option.Class = `pinconflict`
                                     if(typeof selectedOption !== `string`)
                                     selectedOption.Class = `pinconflict`
@@ -81,6 +88,7 @@ export default class UIPinOverlay extends HTMLDivElement {
                         }
                         this.options = options
                         if(!selectedOption) {
+                            this.classList.remove(`pinconflict`)
                             this.value = undefined
                         } else if(selectedOption === `conflict`) {
                             this.classList.add(`pinconflict`)

@@ -177,6 +177,7 @@ export default class Top extends UITemplate {
     set activeTab(activeTab) {
         window.localStorage.setItem(`lastTab`, activeTab)
         this.pageTitle.textContent = activeTab
+        if (activeTab === `Pin Mapping`) this.PinOverlay?.update()
         this.topTitle.textContent = activeTab
         ; [...this.page.children].forEach(element => {
             element.hidden = element.label !== activeTab
@@ -199,6 +200,8 @@ export default class Top extends UITemplate {
                 EnumRegister.saveValue = {}
         }
         super.saveValue = saveValue
+        // Loading a tune replaces the cylinder pin selectors, including their event handlers.
+        if (this.activeTab === `Pin Mapping`) this.PinOverlay?.update()
     }
 }
 customElements.define(`top-top`, Top, { extends: `span` })

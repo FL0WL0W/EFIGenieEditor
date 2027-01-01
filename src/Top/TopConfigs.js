@@ -1,3 +1,7 @@
+import Input_Analog from "../Input/Input_Analog"
+import RawInputConfigs from "../Input/RawInputConfigs"
+import MAPConfigs from "../MAP/MAPConfigs"
+import TPSConfigs from "../TPS/TPSConfigs"
 import Calculation_Static from "../Calculation/Calculation_Static"
 import Calculation_StaticBoolean from "../Calculation/Calculation_StaticBoolean"
 import Calculation_LookupTable from "../Calculation/Calculation_LookupTable"
@@ -32,17 +36,25 @@ IgnitionDwellConfigs.push(Calculation_LookupTable)
 IgnitionDwellConfigs.push(Calculation_2AxisTable)
 IgnitionDwellConfigs.push(Calculation_Formula)
 
-export let CylinderAirTemperatureConfigs = []
-CylinderAirTemperatureConfigs.push(Calculation_Static)
-CylinderAirTemperatureConfigs.push(Calculation_Formula)
+const customSensorConfigs = { group: `Custom Input`, calculations: [Calculation_Static, Calculation_Formula] }
+const genericSensorConfigs = [
+    { group: `Generic Pin Input`, calculations: RawInputConfigs },
+    customSensorConfigs
+]
 
-export let ManifoldAbsolutePressureConfigs = []
-ManifoldAbsolutePressureConfigs.push(Calculation_Static)
-ManifoldAbsolutePressureConfigs.push(Calculation_Formula)
-
-export let ThrottlePositionConfigs = []
-ThrottlePositionConfigs.push(Calculation_Static)
-ThrottlePositionConfigs.push(Calculation_Formula)
+export const CylinderAirTemperatureConfigs = genericSensorConfigs
+export const MassAirFlowConfigs = [
+    { group: `Generic Pin Input`, calculations: [Input_Analog] },
+    customSensorConfigs
+]
+export const ManifoldAbsolutePressureConfigs = [
+    { group: `MAP Sensors`, calculations: MAPConfigs },
+    ...genericSensorConfigs
+]
+export const ThrottlePositionConfigs = [
+    { group: `TPS Sensors`, calculations: TPSConfigs },
+    ...genericSensorConfigs
+]
 
 export let VolumetricEfficiencyConfigs = []
 VolumetricEfficiencyConfigs.push(Calculation_Static)

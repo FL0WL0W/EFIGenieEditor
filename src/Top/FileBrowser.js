@@ -116,8 +116,11 @@ export default class FileBrowser extends UITemplate {
             this.updateOptions()
         })
         this.fileSelection.addEventListener(`change`, () => {
+            // A new filename has no matching option, even when the list defaults to its only entry.
+            const option = this.fileSelection.selectedOption
+            if (!option || option.value !== this.fileSelection.valueWithoutSelectionVerification) return
             this.#updatingSelectionText = true
-            this.valueElement.value = this.fileSelection.selectedOption?.name ?? this.fileSelection.value
+            this.valueElement.value = option.name
             this.#updatingSelectionText = false
         })
         this.valueElement.addEventListener(`change`, () => {

@@ -20,9 +20,15 @@ export default class UIPinSelection extends UISelection {
         if(!pinOut) return
         const pinOutChanged = this.pinOut !== pinOut
         this.pinOut = pinOut
+        if (this.outputType) {
+            this.pinType = pinOut[this.outputType]?.pinType
+            // An explicit option also keeps a sole compatible pin from being auto-selected.
+            options.push({ name: this.selectName, value: this.selectValue })
+        }
         for(var i = 0; i < pinOut.Pins.length; i++) {
             const selected = this.value === pinOut.Pins[i].value
-            if(pinOut.Pins[i].supportedModes.split(` `). indexOf(this.pinType) === -1) {
+            if (!pinOut.Pins[i].supportedModes.split(` `).includes(this.pinType)) {
+                if (this.outputType) continue
                 endOptions.push({
                     name: pinOut.Pins[i].name,
                     value: pinOut.Pins[i].value,
@@ -32,6 +38,7 @@ export default class UIPinSelection extends UISelection {
             } else {
                 options.push({
                     name: pinOut.Pins[i].name,
+                    selectedName: this.outputType ? pinOut.Pins[i].shortName : undefined,
                     value: pinOut.Pins[i].value
                 })
             }
@@ -39,6 +46,7 @@ export default class UIPinSelection extends UISelection {
         options = options.concat(endOptions)
 
         this.options = options
+        if (this.outputType && this.value == null) this.value = this.selectValue
         if(pinOutChanged)
             this.dispatchEvent(new Event(`pinoutchange`))
     }

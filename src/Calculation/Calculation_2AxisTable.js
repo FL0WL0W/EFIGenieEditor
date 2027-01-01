@@ -219,11 +219,11 @@ export default class Calculation_2AxisTable extends UITemplate {
         saveValue = {...saveValue}
         const table = saveValue.table
         delete saveValue.table
-        if(saveValue.XSelection?.unit != undefined)
-            this.xUnit = saveValue.XSelection?.unit
-        if(saveValue.YSelection?.unit != undefined)
-            this.yUnit = saveValue.YSelection?.unit
+        // Saved selection units are display preferences. Axis values are already
+        // in the source variables' units, even when the selection hasn't changed.
         super.saveValue = saveValue
+        if (this.XSelection) this.xUnit = this.XSelection.units
+        if (this.YSelection) this.yUnit = this.YSelection.units
         if(table !== undefined)
             this.table.saveValue = table
     }

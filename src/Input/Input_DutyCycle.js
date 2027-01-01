@@ -3,7 +3,7 @@ import UINumberWithUnit from "../UI/UINumberWithUnit"
 import UIPinSelection from "../UI/UIPinSelection"
 import RawInputConfigs from "./RawInputConfigs"
 export default class Input_DutyCycle extends UITemplate {
-    static displayName = `Duty Cycle Pin Pin`
+    static displayName = `Duty Cycle Pin`
     static outputUnits = [ `[0.0-1.0]` ]
     static template =   `<label>Pin:</label><div data-element="pin"></div>` +
                         `<br/><label>Minimum Frequency:</label><div data-element="minFrequency"></div>`

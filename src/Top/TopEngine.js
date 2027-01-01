@@ -40,6 +40,8 @@ export default class TopEngine extends Top {
 
     constructor(prop) {
         super()
+        this.Engine.cylinders.connectBanks(this.Ignition.banks)
+        this.Engine.cylinders.connectBanks(this.Fuel.banks)
         this.addTab(this.Dashboard, `Dashboard`)
         this.addTab(this.PinOverlay, `Pin Mapping`)
         this.addTab(this.Inputs, `Inputs`)

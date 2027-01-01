@@ -1,15 +1,15 @@
+import CalculationOrVariableSelection from "../Calculation/CalculationOrVariableSelection"
 import UITemplate from "../JavascriptUI/UITemplate"
 import CylinderAirmassConfigs from "./CylinderAirmassConfigs"
 import AirmassConfigs from "./AirmassConfigs"
 export default class CylinderAirmass_AlphaN extends UITemplate {
     static displayName = `Alpha N`
     static outputUnits = [`g`]
-    static Requirements = [`Throttle Position`]
     static template = `<div data-element="Airmass"></div>`
 
     Airmass = new CalculationOrVariableSelection({
         calculations:   AirmassConfigs,
-        label:          `Airnass`,
+        label:          `Air Mass`,
         outputUnits:    [ `g` ],
         displayUnits:   [ `g` ]
     })
