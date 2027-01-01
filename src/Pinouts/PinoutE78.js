@@ -1,3 +1,4 @@
+import { processorFor } from "../IR/binary.js"
 import ConsoleReceiver from "../CommunicationService/ConsoleReceiver.js"
 import CommunicationService_Serial from "../CommunicationService/CommunicationService_Serial.js"
 import CommunicationService_GSUSB from "../CommunicationService/CommunicationService_GSUSB.js"
@@ -5,7 +6,6 @@ import { WebCANService } from "../CommunicationService/CommunicationService_WebA
 import overlayURL from './E78.svg';
 import Pinouts from './Pinouts';
 import TopEngine from '../Top/TopEngine';
-import buildConfig from '../buildConfig';
 import { communication } from '../communication';
 // E78DigitalService uses connector * 100 + cavity (X2-5 is 205). Keep this
 // list in connector numbering, not MPC5566 SIU pad numbering. The available
@@ -207,30 +207,17 @@ Pinouts.E78 = {
     CANBusCount: 1,
     Ignition: { pinType: 'ignition', allowInverted: false, allowHighZ: false },
     Injector: { pinType: 'injector', allowInverted: false, allowHighZ: false },
-    ProcessorDefinition: [
-        { type: `INT8`, align: 1, endian: `big` }, 
-        { type: `INT16`, align: 2, endian: `big` },
-        { type: `INT32`, align: 4, endian: `big` },
-        { type: `INT64`, align: 8, endian: `big` },
-        { type: `BOOL`, align: 1, endian: `big` }, 
-        { type: `UINT8`, align: 1, endian: `big` },
-        { type: `UINT16`, align: 2, endian: `big` },
-        { type: `UINT32`, align: 4, endian: `big` },
-        { type: `UINT64`, align: 8, endian: `big` },
-        { type: `FLOAT`, align: 4, endian: `big` },
-        { type: `DOUBLE`, align: 8, endian: `big` },
-    ],
+    ProcessorDefinition: processorFor('E78'),
     Pins: Object.entries(connectorPins).flatMap(([connector, pins]) =>
         pins.map(([cavity, functionName, supportedModes]) =>
             makePin(Number(connector), cavity, functionName, supportedModes))),
     Type: 'TopEngine',
     Top: TopEngine,
-    Burn: async function(cfg, { canAdapter = 'slcan' } = {}) {
-        const bin = buildConfig({ ...cfg.value, type: this.Type }, this.ProcessorDefinition);
-        if(bin.byteLength > 0x20000) throw new Error('E78 configuration exceeds its 128-KiB flash block.');
+    Burn: async function(binary, { canAdapter = 'slcan' } = {}) {
+        if(binary.byteLength > 0x20000) throw new Error('E78 configuration exceeds its 128-KiB flash block.');
         const service = (await getCANService(this, canAdapter)).GetISOTPService(0x609, 0x601);
         communication.endian = `big`;
-        await communication.burnBin(bin, service, {
+        await communication.burnBin(binary, service, {
             variableMode: `subscribe`, responsePrefixes: true, writeTimeout: 30000
         });
     },

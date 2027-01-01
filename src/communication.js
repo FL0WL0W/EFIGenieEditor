@@ -1,3 +1,4 @@
+import { parseVariableMetadata } from './IR/parser.js'
 import { gzip, ungzip } from "pako"
 import VariableRegistry from "./VariableRegistry.js"
 import ICommunicationService from "./CommunicationService/ICommunicationService.js"
@@ -517,21 +518,20 @@ export class EFIGenieCommunication extends EFIGenieLog {
             if(retData.byteLength !== 64) throw `Incorrect number of bytes returned when requesting metadata`
             
             if(i === 0) {
-                length = (arrayBufferValue(retData, 4, `getUint32`, this.endian)[0] + 4) / 64
+                const bytes = arrayBufferValue(retData, 4, `getUint32`, this.endian)[0]
+                if (!bytes) throw new Error('No compatible program or variable metadata on the ECU')
+                length = (bytes + 4) / 64
                 if(length > 1000)throw `Incorrect length returned when requesting metadata`
             }
             metadataData = metadataData.concatArray(retData)
         }
 
-        if(length == 0)
-            throw `engine errored`
-            
         length = arrayBufferValue(metadataData, 4, `getUint32`, this.endian)[0]
         metadataData = metadataData.slice(4, length + 4)
         const metadataString = ungzip(new Uint8Array(metadataData), { to: 'string' })
 
         this.variableMetadata.Clear()
-        this.variableMetadata.variableReferences = JSON.parse(metadataString)
+        this.variableMetadata.variableReferences = parseVariableMetadata(metadataString)
         this.variableMetadataValid = true
     }
 
@@ -712,3 +712,10 @@ export class EFIGenieCommunication extends EFIGenieLog {
 }
 
 export let communication = new EFIGenieCommunication()
+ArrayBuffer.prototype.concatArray = function(b) { // a, b TypedArray of same type
+    var tmp = new Uint8Array(this.byteLength + b.byteLength)
+    if(this.byteLength > 0)
+        tmp.set(new Uint8Array(this), 0)
+    tmp.set(new Uint8Array(b), this.byteLength)
+    return tmp.buffer
+}

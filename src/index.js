@@ -44,7 +44,9 @@ window.VariableRegister = new VariableRegistry()
 import EnumRegistry from "./EnumRegistry.js"
 window.EnumRegister = new EnumRegistry()
 
-import buildConfig from "./buildConfig.js"
+import { exportIR, openIR, openBinary } from "./IR/files.js"
+import { generateIR } from "./generateIR.js"
+import { compile } from "./IR/compiler.js"
 
 import UIDisplayLiveUpdate from "./UI/UIDisplayLiveUpdate.js"
 import UIDisplayNumberWithUnit from "./UI/UIDisplayNumberWithUnit.js"
@@ -145,17 +147,21 @@ window.addEventListener(`load`, function() {
     let loadingConfig = false
     let configLoadVersion = 0
 
+    const applications = { TopEngine, TopExpander }
     const loadConfig = (config) => {
         try {
             const saveValue = JSON.parse(config)
             if(!Pinouts[saveValue?.TargetDevice]) return false
-            upgradeCylinderBanks(saveValue)
-            upgradeEngineSensors(saveValue)
+            const Application = saveValue.Application ? applications[saveValue.Application] : Pinouts[saveValue.TargetDevice].Top
+            if (Application !== TopEngine && Application !== TopExpander) return false
+            if (Application === TopEngine) {
+                upgradeCylinderBanks(saveValue)
+                upgradeEngineSensors(saveValue)
+            }
             ++configLoadVersion
             loadingConfig = true
             try {
-                // Target changes are synchronous and may replace window.b.
-                // Finish selecting/mounting the target before assigning its tune.
+                if (b.constructor !== Application) setupTop(Application)
                 if(b.TargetDevice.value !== saveValue.TargetDevice)
                     b.TargetDevice.value = saveValue.TargetDevice
                 b.saveValue = saveValue
@@ -198,7 +204,8 @@ window.addEventListener(`load`, function() {
         xhr.send()
     }
 
-    window.buildConfig = buildConfig
+    window.generateIR = generateIR
+    window.compile = compile
     const canAdapterLabel = document.querySelector('#canAdapterLabel')
     const savedAdapter = window.localStorage.getItem('canAdapter')
     const canAdapter = new UISelection({
@@ -220,9 +227,8 @@ window.addEventListener(`load`, function() {
         if (disabled) canAdapter.contextMenu.hide()
     }
     canAdapter.addEventListener('change', () => window.localStorage.setItem('canAdapter', canAdapter.value))
-    let setupTop = () => {
-        if(window.b === undefined)
-            window.b = new TopEngine()
+    function setupTop(Application = TopEngine) {
+        window.b = new Application()
 
         document.querySelector(`#target`).innerHTML = `Target: `
         document.querySelector(`#target`).append(b.TargetDevice)
@@ -233,21 +239,6 @@ window.addEventListener(`load`, function() {
             updateCANAdapter()
             window.localStorage.setItem(`lastTarget`, targetDevice)
             if(!loadingConfig) ++configLoadVersion
-            if(b.constructor !== target.Top) {
-                window.b = new target.Top()
-                // Mount first so pin-option updates operate on the new controls.
-                setupTop()
-                b.TargetDevice.value = targetDevice
-                if(loadingConfig) return
-
-                const lastConfig = configJsonName ? window.localStorage.getItem(configJsonName) : undefined
-                if(lastConfig) {
-                    try {
-                        if(JSON.parse(lastConfig)?.TargetDevice === targetDevice && loadConfig(lastConfig)) return
-                    } catch { }
-                }
-                loadDefaultConfig(targetDevice)
-            }
         })
 
         let workspace = document.querySelector(`#workspace`)
@@ -271,7 +262,10 @@ window.addEventListener(`load`, function() {
         const targetDevice = Pinouts[lastTarget] ? lastTarget : undefined
         if(targetDevice) {
             loadingConfig = true
-            try { b.TargetDevice.value = targetDevice }
+            try {
+                if (b.constructor !== Pinouts[targetDevice].Top) setupTop(Pinouts[targetDevice].Top)
+                b.TargetDevice.value = targetDevice
+            }
             finally { loadingConfig = false }
         }
         loadDefaultConfig(targetDevice)
@@ -318,7 +312,9 @@ window.addEventListener(`load`, function() {
 
     let btnBurnTimeout;
     const btnBurn = document.querySelector(`#btnBurn`)
-    btnBurn.addEventListener(`click`, function(){
+    btnBurn.addEventListener('click', () => burn())
+    async function burn(binary) {
+        if (burning || connecting) return
         clearTimeout(btnBurnTimeout)
         btnBurn.classList.remove(`connection-error`)
         btnBurn.classList.remove(`connected`)
@@ -326,7 +322,13 @@ window.addEventListener(`load`, function() {
         btnBurn.value = `Burning`
         burning = true
         updateCANAdapter()
-        Pinouts[b.TargetDevice.value].Burn(b, { canAdapter: canAdapter.value }).then(function() {
+        try {
+            const target = Pinouts[b.TargetDevice.value]
+            const image = binary ?? compile(generateIR({ ...b.value, type: b.constructor.application }), target.ProcessorDefinition)
+            await target.Burn(image, {
+                canAdapter: canAdapter.value,
+                get saveValue() { return binary ? undefined : b.saveValue }
+            })
             btnBurn.classList.remove(`connection-error`)
             btnBurn.classList.add(`connected`)
             btnBurn.classList.remove(`connecting`)
@@ -335,8 +337,8 @@ window.addEventListener(`load`, function() {
                 btnBurn.classList.remove(`connected`)
                 btnBurn.value = `Burn`
             }, 5000)
-        }).catch(function(e) { 
-            console.log(e)
+        } catch (e) {
+            console.error(e)
             btnBurn.classList.add(`connection-error`)
             btnBurn.classList.remove(`connected`)
             btnBurn.classList.remove(`connecting`)
@@ -345,11 +347,11 @@ window.addEventListener(`load`, function() {
                 btnBurn.classList.remove(`connection-error`)
                 btnBurn.value = `Burn`
             }, 5000)
-        }).finally(() => {
+        } finally {
             burning = false
             updateCANAdapter()
-        })
-    })
+        }
+    }
     const btnLoad = document.querySelector(`#btnLoad`)
     window.fileBrowser.uploadButton.addEventListener(`click`, () => btnLoad.click())
     btnLoad.addEventListener(`change`, function(evt){
@@ -409,7 +411,24 @@ window.addEventListener(`load`, function() {
         test.readAsArrayBuffer(selectedFile)
     })
 
+    const newProgram = Application => {
+        if (!confirm('Start a new program? Unsaved changes will be discarded.')) return
+        const target = b.TargetDevice.value
+        ++configLoadVersion
+        configJsonName = undefined
+        window.localStorage.removeItem('lastConfigName')
+        setupTop(Application)
+        b.TargetDevice.value = target
+    }
     const fileActions = {
+        newEngine: () => newProgram(TopEngine),
+        newExpander: () => newProgram(TopExpander),
+        exportIR: () => {
+            try { exportIR(b) } catch (e) { alert(e.message ?? String(e)) }
+        },
+        compileIR: () => openIR(Pinouts),
+        decompileIR: openBinary,
+        burnIR: () => openIR(Pinouts, burn),
         browse: browseConfigs,
         save: saveConfig,
         saveAs: saveConfigAs,
@@ -422,9 +441,20 @@ window.addEventListener(`load`, function() {
             {
                 group: `Configuration`,
                 options: [
+                    { name: 'New Engine', action: 'newEngine' },
+                    { name: 'New Expander', action: 'newExpander' },
                     { name: `Browse`, action: `browse` },
                     { name: `Save`, action: `save` },
                     { name: `Save As`, action: `saveAs` }
+                ]
+            },
+            {
+                group: 'EFIGenie IR',
+                options: [
+                    { name: 'Export IR', action: 'exportIR' },
+                    { name: 'Compile IR', action: 'compileIR' },
+                    { name: 'Decompile Binary', action: 'decompileIR' },
+                    { name: 'Burn IR', action: 'burnIR' }
                 ]
             },
             {

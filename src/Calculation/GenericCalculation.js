@@ -43,6 +43,12 @@ export default class GenericCalculation extends CalculationOrVariableSelection {
         this.#refreshReference()
     }
 
+    get value() { return super.value }
+    set value(value) {
+        if (this.nameEditable && value?.name != null) this.name.value = value.name
+        super.value = value
+    }
+
     get saveValue() {
         const saveValue = super.saveValue
         return { ...saveValue, name: this.nameEditable? saveValue.name : undefined}

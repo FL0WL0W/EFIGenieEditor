@@ -1,0 +1,175 @@
+# EFIGenie programs
+
+Start with [Bench.efig](../examples/Bench.efig). It reads elapsed time and
+looks up a value on a ramp. Change the middle table cell to `0.75` to see
+a different result at one second. It has no output pins.
+
+From EFIGenieEditor with dependencies installed, run these commands using Node 22 or later.
+
+```sh
+npm run efig -- validate examples/Bench.efig
+npm run efig -- analyze examples/Bench.efig
+npm run efig -- compile examples/Bench.efig Bench.bin
+npm run efig -- decompile Bench.bin Recovered
+npm run efig -- compile Recovered/Program.efig Recovered.bin
+```
+
+`compile` produces a configuration binary including variable metadata.
+`analyze` reports actual binary sizes and operation and variable counts.
+It does not measure runtime RAM, pin routing or available board services.
+The firmware validates the loaded program and allocates its state.
+
+## Editor
+
+* **File → New Engine** and **New Expander** select a starting template.
+  The target selects the board and its binary layout. Save the GUI tune as
+  JSON to reopen its controls. Older saves use the board's default template.
+* **File → Export IR** offers `Program.efig` and, when needed, `Data.json`.
+  Save the files together. The program includes grouped variable declarations
+  and aliases. Tables can share one axis in the data file. Each instruction
+  still carries its data in the compiled image.
+* **File → Decompile Binary** reads a version 5 tune `.bin`, checks both CRCs
+  and exports editable IR. The first eight bytes identify the target and
+  processor layout. The decoder uses those bytes before reading any words.
+  It checks that the recovered program recompiles to the same executable
+  bytes. Recovery preserves the operations, bindings, phase order, variables
+  and calibration data. Literal inputs appear as explicit startup constants.
+  Comments, GUI preferences, inactive settings and original file boundaries
+  are absent from the binary. Save the GUI project separately.
+* Edit the files in a text editor. **File → Compile IR** accepts all the
+  project files in one selection and downloads a binary. **Burn IR** takes
+  the same selection and asks for confirmation before writing to the
+  selected matching board. Both leave the open GUI tune alone. The normal
+  **Burn** button always builds the GUI tune. IR edits stay in the text files.
+
+Use matching version 5 firmware and recompile saved projects. The editor
+supports the target names `E78`, `Purple_Pill_W806` and `ESP32C6_Expander`.
+A board needs a version 5 loader before it can run the resulting tune.
+
+## Writing a program
+
+```efig
+target E78
+Enabled:bool
+
+on Startup, Loop {
+    Tick = GetTick()
+}
+
+on Startup {
+    Enabled = StaticVariable { Value: true }
+}
+
+on Loop {
+    Condition {
+        Child: Group {
+            Seconds = TicksToSeconds(Tick)
+            Adjusted = Add(Seconds, 0.25)
+        }
+    }(Enabled)
+}
+```
+
+All roots are initialized once. Startup runs matching blocks in source order
+after a successful load. Each subsequent loop runs matching blocks in source
+order. A shared block has one copy of its operations and state. Up to 16
+blocks fit, counting any implicit block for literal inputs.
+
+Use the firmware operation name without `Operation_`. Put named configuration
+fields in braces, inputs in parentheses, and outputs before `=`. Multiple
+outputs are comma-separated, as in `RPM, Sequential, Synced = EngineParameters(Position)`.
+Use `//` or `/* ... */` for comments. Put each declaration on its own line.
+Indent children under their parent. A parent may appear more than once.
+
+```efig
+CurrentTick:tick
+EngineParameters
+    EngineSpeed[RPM]
+    CrankPositionRecord:Record "Crank Position"
+    ManifoldAbsolutePressure = Inputs.MAP
+Inputs
+    MAPVoltage[V] "MAP"
+    MAP[Bar]
+```
+
+Use qualified names such as `EngineParameters.EngineSpeed` inside operations.
+Aliases can point forward and chain. The compiler assigns one-based IDs to
+root variables first, then to variables grouped by parent in order of first
+appearance. Within a parent it keeps declaration order. Headings and aliases
+take no IDs. Outputs used without a declaration are added automatically.
+Declarations supply no initial value and never insert casts.
+
+The compiler compresses the same declaration text for variable metadata.
+A grouped variable's label defaults to its last component with spaces at
+lowercase-to-uppercase transitions. A quoted label overrides the default,
+and an empty label hides scratch storage from the dashboard. Units and types
+distinguish signals that share a label. Here a reference to `Inputs.MAP`
+in Bar and the manifold pressure alias select the same variable.
+
+The compiler creates `Package` instructions for bindings. A bare child
+forwards its full signature to the parent. Use `_` to forward one argument
+while binding others, as in `Speed = CANParseData { Fields: @SpeedFields }(_)`
+inside `CANReadData.OnReceive`. Every root must have all arguments bound.
+Numeric and boolean input literals become shared constants initialized at
+startup. Use `StaticVariable { Type: "FLOAT", Value: 1 }` to force a storage
+type. Use a quoted decimal with explicit `"INT64"` or `"UINT64"` for integers
+outside JavaScript's exact range.
+
+```efig
+target E78
+data "Data.json"
+
+RPM[RPM]
+Load[kPa]
+
+on Loop {
+    VE = 2AxisTable { XAxis: @RPMs, YAxis: @Loads, Table: @VECells }(RPM, Load)
+}
+```
+
+Add operations that populate `RPM` and `Load` before the lookup for live readings.
+In `Data.json`, table cells use X as the fastest-changing index.
+
+```json
+{
+    "RPMs": [1000, 2000],
+    "Loads": [40, 80],
+    "VECells": [0.72, 0.76, 0.84, 0.87]
+}
+```
+
+The [operation registry](../src/IR/operations.js) lists supported names, IDs,
+configuration fields and bindings. In a signature `o` means a return and
+`i` means an input. The parser and GUI both feed the same compiler. The ECU
+only reads the resulting binary.
+
+## Generating a program from the editor
+
+The editor saves the full project with `saveValue`. Its smaller `value` contains
+the active selections, their settings, units and custom enums. The input and
+output type filters stay in the controls. The editor passes `value` and the
+application name to `generateIR` in [generateIR.js](../src/generateIR.js).
+
+Each build creates a [ProgramBuilder](../src/IR/builder.js). The
+[generators](../src/Generators) emit operations using symbolic names. For
+example, an analog input can feed a polynomial that converts volts to pressure.
+Both signals can have the same display name because their units distinguish
+them. A reference in the same unit can share its source's storage. A conversion
+or a scheduled snapshot needs a separate result.
+
+The builder groups declarations by parent and hides scratch variables
+from the dashboard. Use an isolated group for callbacks that
+can interrupt another calculation and need their own scratch storage.
+The compiler assigns numeric IDs to declarations for both GUI builds and
+parsed programs. The live editor variable registry only serves the UI.
+
+To inspect the open tune in the browser console without writing to a device, run
+
+```js
+const program = window.generateIR({ ...b.value, type: b.constructor.application })
+const binary = window.compile(program, b.PinOverlay.pinOut.ProcessorDefinition)
+```
+
+Both **Burn** and **Burn IR** pass a compiled binary to the selected board.
+ESP32 also receives the compressed GUI project during a normal **Burn**.
+**Burn IR** leaves the saved GUI project on the ESP32 unchanged.

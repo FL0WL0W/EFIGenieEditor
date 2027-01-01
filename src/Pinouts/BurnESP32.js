@@ -1,39 +1,15 @@
 import { gzip } from "pako"
-import { downloadBin } from "../download.js"
 
-export async function BurnESP32(cfg, type, processorDefinition){
-    const saveValue = JSON.stringify(cfg.saveValue)
-    const bin = buildConfig({ ...cfg.value, type: type }, processorDefinition)
+export async function BurnESP32(binary, { saveValue } = {}) {
+    if (saveValue !== undefined) {
+        const data = gzip(new TextEncoder().encode(JSON.stringify(saveValue)))
+        const result = await fetch('/upload/config.json.gz', { method: 'POST', body: data })
+        if (!result.ok) throw new Error('Failed to upload configuration')
+    }
 
-    //save config to ESP32
-    const compressedData = gzip(new TextEncoder().encode(saveValue))
-    let xhr = new XMLHttpRequest()
-    xhr.open(`POST`, `/upload/config.json.gz`, true)
-    xhr.setRequestHeader(`Content-Type`, `application/octet-stream`) // Indicating raw binary data
-    xhr.onreadystatechange = () => {
-        if (xhr.readyState == 4) {
-            if (xhr.status == 200) {
-                alert("Saved Configuration to Device")
-            } else {
-                alert("Saved Configuration to Browser")
-            }
-        }
-    };
-    xhr.send(compressedData)
-
-    xhr = new XMLHttpRequest()
-    xhr.open(`POST`, `/upload/config.bin`, true)
-    xhr.setRequestHeader(`Content-Type`, `application/octet-stream`) // Indicating raw binary data
-    xhr.onreadystatechange = () => {
-        if (xhr.readyState == 4) {
-            if (xhr.status == 200) {
-                xhr = new XMLHttpRequest()
-                xhr.open(`POST`, `/command/reset`, true)
-                xhr.send()
-                alert("Saved Binary to Device")
-                window.location.reload()
-            }
-        }
-    };
-    xhr.send(bin)
+    const result = await fetch('/upload/config.bin', { method: 'POST', body: binary,
+        headers: { 'Content-Type': 'application/octet-stream' } })
+    if (!result.ok) throw new Error('Failed to upload program')
+    await fetch('/command/reset', { method: 'POST' })
+    if (saveValue !== undefined) window.location.reload()
 }

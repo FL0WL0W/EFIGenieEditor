@@ -14,6 +14,7 @@ import GenericConfigs from "../Calculation/GenericConfigs";
 import { objectTester } from "../JavascriptUI/UIUtils";
 
 export default class TopEngine extends Top {
+    static application = 'TopEngine'
     Dashboard = new Dashboard()
     PinOverlay = new UIPinOverlay()
     TargetDevice = new UISelection({

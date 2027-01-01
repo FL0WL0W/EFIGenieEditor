@@ -184,8 +184,20 @@ export default class Top extends UITemplate {
         });
     }
 
+    get value() {
+        const value = super.value
+        const enums = EnumRegister?.saveValue
+        if (enums) value.enums = enums
+        return value
+    }
+    set value(value) {
+        if (EnumRegister) EnumRegister.saveValue = value?.enums ?? {}
+        super.value = value
+    }
+
     get saveValue() {
         const sv = super.saveValue
+        sv.Application = this.constructor.application
         const enums = EnumRegister?.saveValue
         if(enums != null) sv.enums = enums
         return sv

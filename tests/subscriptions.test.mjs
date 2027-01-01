@@ -4,14 +4,6 @@ import { gzip } from 'pako'
 import { EFIGenieCommunication } from '../src/communication.js'
 import ICommunicationService from '../src/CommunicationService/ICommunicationService.js'
 
-// The application's buildConfig registers this helper on ArrayBuffer.
-ArrayBuffer.prototype.concatArray = function(other) {
-    const bytes = new Uint8Array(this.byteLength + other.byteLength)
-    bytes.set(new Uint8Array(this))
-    bytes.set(new Uint8Array(other), this.byteLength)
-    return bytes.buffer
-}
-
 function sample(interval, value = 123) {
     const bytes = Uint8Array.of(100, 2, 0, 0, 0, 1, 0x30 | interval, 3, 0, 0, 0, 0)
     new DataView(bytes.buffer).setUint32(8, value)
@@ -28,10 +20,7 @@ class SubscriptionECU extends ICommunicationService {
 
     constructor() {
         super()
-        const compressed = gzip(JSON.stringify({
-            CurrentTick: { id: 1, type: 'tick' },
-            Test: { id: 2, type: 'uint32' }
-        }))
+        const compressed = gzip('CurrentTick:tick\nTest:uint32\nReported = Test')
         this.metadata = new Uint8Array(Math.ceil((compressed.length + 4) / 64) * 64)
         new DataView(this.metadata.buffer).setUint32(0, compressed.length)
         this.metadata.set(compressed, 4)
@@ -95,6 +84,7 @@ test('reconnect clears all ECU intervals and discards late subscription packets 
         await waitFor(() => communication.loggedVariableValues.at(-1)?.[2] === 9, communication)
         assert.deepEqual(ecu.unsubscribed, Array.from({ length: 16 }, (_, i) => 15 - i))
         assert.ok(ecu.metadataRequests > 0)
+        assert.equal(communication.variableMetadata.GetVariableId({ name: 'Reported' }), 2)
         assert.deepEqual(ecu.subscribed, [9])
         communication.setLoggedVariables([{ id: 2, refreshRate: -1 }])
         await waitFor(() => communication.loggedVariableValues.at(-1)?.[2] === 15, communication)

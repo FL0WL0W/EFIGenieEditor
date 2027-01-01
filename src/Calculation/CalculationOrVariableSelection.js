@@ -198,9 +198,7 @@ export default class CalculationOrVariableSelection extends UITemplate {
         const subConfig = this.SubConfig
         return {
             ...super.value,
-            ...(this.outputTypes !== undefined && this.outputTypes?.length > 0) && {outputTypes: this.outputTypes },
             ...(this.outputUnits !== undefined && this.outputUnits?.length > 0) && {outputUnits: this.outputUnits },
-            ...(this.inputTypes !== undefined && this.inputTypes?.length > 0) && {inputTypes: this.inputTypes },
             ...(this.inputUnits !== undefined && this.inputUnits?.length > 0) && {inputUnits: this.inputUnits },
             ...(subConfig != undefined) && {calculation: subConfig.value}
         }

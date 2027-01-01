@@ -11,6 +11,7 @@ import GenericConfigs from "../Calculation/GenericConfigs";
 import GenericOutputConfigs from "../Output/GenericOutputConfigs";
 
 export default class TopExpander extends Top {
+    static application = 'TopExpander'
     Dashboard = new Dashboard()
     PinOverlay = new UIPinOverlay()
     TargetDevice = new UISelection({

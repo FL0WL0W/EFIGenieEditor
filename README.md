@@ -3,6 +3,11 @@ Editor for EFIGenie.</br>
 if Chromium/chrome can't connect to webserial, you may need to run the below command to connect chromium to usb\
 ```sudo snap connect chromium:raw-usb```
 
+## Editable programs
+
+See [Writing and compiling .efig programs](docs/efig.md) for the editor and
+command line workflows.
+
 ## Firmware flashing and CAN connections
 
 **Tools → Flash Firmware** opens ECU-Flasher-GUI on GitHub Pages for GitHub

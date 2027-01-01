@@ -1,0 +1,18 @@
+target E78
+
+// A small program for watching the timer and a table without driving any pins.
+Seconds:float[s]
+Ramp:float
+Started:bool
+
+on Startup {
+    StartTick = GetTick()
+    Started = StaticVariable { Value: true }
+}
+
+on Loop {
+    Now = GetTick()
+    Elapsed = Subtract(Now, StartTick)
+    Seconds = TicksToSeconds(Elapsed)
+    Ramp = LookupTable { XAxis: [0, 1, 5], Table: [0, 0.5, 1] }(Seconds)
+}
