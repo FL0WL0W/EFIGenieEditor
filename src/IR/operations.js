@@ -182,7 +182,11 @@ define(20013, 'FIRFilter', 'oi', { SampleRate: f }, {
         for (const v of c.Coefficients) put(f, v)
     }
 })
-define(20014, 'Interval', (_, child) => child, { Period: f }, { child: 'Child', validate: validatePeriod })
+define(20014, 'Interval', (_, child) => 'i' + child, { Period: f }, {
+    child: 'Child', keys: ['RunImmediately'], validate: validatePeriod,
+    encode(c, put) { put(u32, flag(c.RunImmediately)) },
+    decode(c, r) { if (flag(r.read(u32))) c.RunImmediately = true }
+})
 
 function canId(bus = 0, id, big) {
     if (!Number.isInteger(bus) || bus < 0 || bus > 7 || !Number.isInteger(id) || id < 0 || id > 0x1fffffff)

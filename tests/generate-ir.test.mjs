@@ -4,6 +4,7 @@ import { generateIR } from '../src/generateIR.js'
 import { variableMetadata } from '../src/IR/variables.js'
 import { ProgramBuilder } from '../src/IR/builder.js'
 import { compile } from '../src/IR/compiler.js'
+import { decompile } from '../src/IR/decompiler.js'
 import { printFiles } from '../src/IR/printer.js'
 import { parseFiles } from '../src/IR/parser.js'
 
@@ -115,10 +116,41 @@ test('groups count direct instructions after disabled writes are omitted', () =>
     const word = offset => view.getUint32(offset, true)
     const root = 28 + word(20) * 4
     assert.equal(word(root + 4), 2) // CurrentTick and Interval
-    const interval = root + 8 + (word(root + 8) & 0xfffff) * 4
-    const nested = interval + 8 // Interval header and period
+    const binding = root + 8 + (word(root + 8) & 0xfffff) * 4
+    assert.equal(word(binding + 4), 1)
+    assert.equal(word(binding + 8), word(root + 16)) // GetTick output
+    const interval = binding + 12
+    assert.equal(word(interval + 8), 0) // Keep phased CAN deadlines
+    const nested = interval + 12
     assert.equal(word(nested) >>> 20, 0) // Group
     assert.equal(word(nested + 4), 2) // Pack and Write
+})
+
+test('engine and expander CAN sends share the loop tick and keep the condition outside the interval', () => {
+    const write = (name, condition) => ({
+        name, selection: 'CAN_WriteData',
+        calculation: { canID: 42, canBus: 0, interval: 100, packData: [], condition }
+    })
+    for (const type of ['TopEngine', 'TopExpander']) {
+        const config = {
+            type, TargetDevice: 'E78', Inputs: [], Engine: [], Fuel: [], Ignition: [], Outputs: [],
+            CANAvailable: true, CAN: [write('regular'), write('gated', { selection: 'Input_Digital', calculation: { pin: 103 } })]
+        }
+        const program = generateIR(config)
+        const body = program.blocks[0].body
+        assert.equal(body.filter(n => n.operation === 'GetTick').length, 1)
+        const tick = body[0].outputs[0]
+        assert.deepEqual(body[1].inputs, [tick])
+        assert.deepEqual(body[3].inputs, [body[2].outputs[0], tick])
+        assert.equal(body[3].operation, 'Condition')
+        for (const interval of [body[1], body[3].child]) {
+            assert.equal(interval.operation, 'Interval')
+            assert.deepEqual(interval.config, { Period: 0.01 })
+            assert.deepEqual(interval.child.body.map(n => n.operation), ['CANPackData', 'CANWriteData'])
+        }
+        const image = compile(parseFiles(printFiles(program)))
+        assert.deepEqual(compile(parseFiles(printFiles(decompile(image)))), image)
+    }
 })
 
 test('engine has shared inputs, startup latch and gated loop', () => {
@@ -317,6 +349,16 @@ test('CAN generation is repeatable with frozen values and per-tune enums', () =>
     assert.equal(variableMetadata(program).CANParameters.demo.field0.type, 'enum')
     assert.equal(variableMetadata(generateIR({ ...tune, enums: {} })).CANParameters.demo.field0.type, undefined)
     assert.deepEqual(generateIR(tune), program)
+    assert.deepEqual(compile(parseFiles(printFiles(program))), compile(program))
+})
+
+test('the IR builder preserves numeric and boolean literals alongside variable references', () => {
+    const builder = new ProgramBuilder('E78')
+    const input = builder.variable('Input')
+    const output = builder.variable('Output')
+    builder.on('Loop', () => builder.emit('Select', {}, [false, input, 0], [output]))
+    const program = builder.build()
+    assert.deepEqual(program.blocks[0].body[0].inputs, [false, input, 0])
     assert.deepEqual(compile(parseFiles(printFiles(program))), compile(program))
 })
 

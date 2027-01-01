@@ -74,6 +74,25 @@ async function waitFor(condition, communication) {
     }
 }
 
+test('a prefixed start rejection after acknowledged writes identifies the failed burn stage', async () => {
+    class BurnECU extends SubscriptionECU {
+        commands = []
+        async Send(input) {
+            const command = this._Bytes(input)[0]
+            if (command === 101) return super.Send(input)
+            this.commands.push(command)
+            if (command === 99) this._ReceiveData(Uint8Array.of(command, 0, 46, 0, 0))
+            else this._ReceiveData(Uint8Array.of(command, command === 115 ? 21 : 6))
+        }
+    }
+    const ecu = new BurnECU()
+    const communication = new EFIGenieCommunication()
+    communication.endian = 'big'
+    await assert.rejects(communication.burnBin(new ArrayBuffer(55), ecu,
+        { variableMode: 'subscribe', responsePrefixes: true }), /rejected the start command .*NAK 21/)
+    assert.deepEqual(ecu.commands.slice(0, 5), [113, 99, 119, 119, 115])
+})
+
 test('reconnect clears all ECU intervals and discards late subscription packets during metadata and rate changes', async () => {
     const ecu = new SubscriptionECU()
     const communication = new EFIGenieCommunication()

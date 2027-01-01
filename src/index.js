@@ -343,6 +343,7 @@ window.addEventListener(`load`, function() {
             btnBurn.classList.remove(`connected`)
             btnBurn.classList.remove(`connecting`)
             btnBurn.value = `Burn Error`
+            alert(`Burn failed.\n${e.message ?? String(e)}`)
             btnBurnTimeout = setTimeout(() => {
                 btnBurn.classList.remove(`connection-error`)
                 btnBurn.value = `Burn`

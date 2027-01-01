@@ -27,7 +27,7 @@ function engine(builder, config, pinout) {
     builder.on(['Startup', 'Loop'], () => {
         builder.emit('GetTick', {}, [], [signals.tick])
         for (const input of regular) generateInput(builder, input)
-        if (config.CANAvailable) generateCAN(builder, config.CAN ?? [])
+        if (config.CANAvailable) generateCAN(builder, config.CAN ?? [], signals.tick)
         generateEngineInputs(builder, config.Engine, sampled, signals)
     })
 
@@ -43,9 +43,9 @@ function engine(builder, config, pinout) {
 
 function expander(builder, config) {
     builder.on('Loop', () => {
-        builder.emit('GetTick', {}, [], [builder.variable('CurrentTick', { type: 'tick' })])
+        const tick = builder.emit('GetTick', {}, [], [builder.variable('CurrentTick', { type: 'tick' })])
         for (const input of config.Inputs) generateInput(builder, input)
-        generateCAN(builder, config.CAN)
+        generateCAN(builder, config.CAN, tick)
         generateOutputs(builder, config.Outputs)
     })
 }

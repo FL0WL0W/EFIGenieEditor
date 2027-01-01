@@ -582,9 +582,10 @@ export class EFIGenieCommunication extends EFIGenieLog {
         this.dispatchEvent(new CustomEvent(`change`, { detail: this.#changeDetail }))
     }
 
-    async #sendCommandAndWaitForAck(data, commandName, timeout = 1000) {
+    async #sendCommandAndWaitForAck(data, commandName, timeout = 1000, rejection) {
         await this.#command(data, 1, timeout, retData => {
             const ack = new Uint8Array(retData)[0]
+            if(ack === 21 && rejection) throw new Error(rejection)
             if(ack !== 6) throw new Error(`Ack not returned when ${commandName}, ${ack}`)
         })
     }
@@ -596,7 +597,8 @@ export class EFIGenieCommunication extends EFIGenieLog {
 
     async startExecution() {
         await this.#flush();
-        await this.#sendCommandAndWaitForAck(numericArrayBuffer(115, 1, `setUint8`, this.endian), `starting execution`)
+        await this.#sendCommandAndWaitForAck(numericArrayBuffer(115, 1, `setUint8`, this.endian), `starting execution`, 1000,
+            `The ECU rejected the start command (NAK 21). Check that its firmware supports this tune format, operations and pin assignments.`)
     }
 
     async writeToAddress(address, data, chunks = 52, timeout = 1000) {

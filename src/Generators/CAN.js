@@ -16,7 +16,7 @@ function receive(builder, name, config) {
     builder.emit('CANReadData', { Bus: config.canBus, Identifier: config.canID }, [], [], parse)
 }
 
-function transmit(builder, name, config) {
+function transmit(builder, name, config, tick) {
     const condition = config.condition
     const fixed = ['Calculation_Static', 'Calculation_StaticBoolean'].includes(condition?.selection)
     if (fixed && !condition.calculation) return
@@ -45,15 +45,15 @@ function transmit(builder, name, config) {
         builder.emit('CANWriteData', { Bus: config.canBus, Identifier: config.canID }, [frame])
     })
     const period = { Period: 1 / config.interval }
-    if (predicate) builder.emit('Condition', {}, [predicate], [], operation('Interval', period, [], [], group))
-    else builder.emit('Interval', period, [], [], group)
+    if (predicate) builder.emit('Condition', {}, [predicate, tick], [], operation('Interval', period, [], [], group))
+    else builder.emit('Interval', period, [tick], [], group)
 }
 
-export function generateCAN(builder, items) {
+export function generateCAN(builder, items, tick) {
     for (const item of items) {
         const name = 'CANParameters.' + item.name
         if (item.selection === 'CAN_ReadData') receive(builder, name, item.calculation)
-        else if (item.selection === 'CAN_WriteData') transmit(builder, name, item.calculation)
+        else if (item.selection === 'CAN_WriteData') transmit(builder, name, item.calculation, tick)
         else calculate(builder, item, name)
     }
 }

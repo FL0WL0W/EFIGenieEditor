@@ -251,6 +251,29 @@ driving pins. Run `npm run efig -- validate examples/Controls.efig` to check it.
 Read the timer once per sample group and share the tick across periods.
 
 ```efig
+on Loop {
+    CurrentTick = GetTick()
+    Interval {
+        Period: 0.05,
+        RunImmediately: true,
+        Child: Group {
+            CoolantVoltage = AnalogPinRead { Pin: 346 }
+        }
+    }(CurrentTick)
+}
+```
+
+`Interval` takes the current tick before any inputs forwarded to its child.
+It caches the period in ticks when the program loads. It checks the deadline
+when called and executes the child synchronously at most once. Missed periods
+are skipped. A zero period runs on every call. The default first deadline
+is phase-aligned, as used for CAN writes. `RunImmediately: true` also makes
+the first call due without shifting the later deadlines.
+
+Recompile programs that use `Interval`, including generated CAN writes, for
+the matching firmware. Add the tick argument to hand-written intervals.
+
+```efig
 CurrentTick = GetTick()
 DeltaTime5ms = DeltaTime { Period: 0.005 }(CurrentTick)
 DeltaTime10ms = DeltaTime { Period: 0.010 }(CurrentTick)

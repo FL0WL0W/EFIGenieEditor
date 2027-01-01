@@ -134,7 +134,7 @@ export class ProgramBuilder {
         }
         for (const block of this.#blocks) walk(block.body, node => {
             if (node.outputs) node.outputs = node.outputs.map(bind)
-            if (node.inputs) node.inputs = node.inputs.map(bind)
+            if (node.inputs) node.inputs = node.inputs.map(value => typeof value === 'boolean' || Number.isFinite(value) ? value : bind(value))
         })
 
         const aliases = []
