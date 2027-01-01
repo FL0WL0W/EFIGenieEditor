@@ -1,0 +1,35 @@
+target E78
+
+// Synthetic idle speed trace. No hardware outputs.
+CurrentTick:tick
+DeltaTime5ms[s]
+DeltaTime10ms[s]
+Elapsed[s]
+Target[RPM]
+Measured[RPM]
+Filtered[RPM]
+Error[RPM]
+Correction
+
+on Loop {
+    CurrentTick = GetTick()
+    DeltaTime5ms = DeltaTime { Period: 0.005 }(CurrentTick)
+    DeltaTime10ms = DeltaTime { Period: 0.010 }(CurrentTick)
+    Elapsed = Integrator(1, 1, 0, 10, DeltaTime5ms, false)
+    Measured = LookupTable {
+        XAxis: [0, 1, 1.5, 3, 5],
+        Table: [800, 800, 680, 830, 800],
+        TableType: "FLOAT"
+    }(Elapsed)
+    Requested = LookupTable {
+        XAxis: [0, 2, 2.1, 4, 4.1],
+        Table: [800, 800, 900, 900, 800],
+        TableType: "FLOAT"
+    }(Elapsed)
+    Target = SlewRate(Requested, 250, 150, DeltaTime5ms)
+    Filtered = ExponentialFilter(Measured, 0.02, DeltaTime5ms)
+    Error = Subtract(Target, Filtered)
+    AccumulatedError = Integrator(Error, 1, -200, 200, DeltaTime10ms, false)
+    SpeedRate = Derivative(Filtered, DeltaTime5ms)
+    Correction = PID(Error, AccumulatedError, SpeedRate, 0.1, 0.02, -0.005, -30, 30)
+}

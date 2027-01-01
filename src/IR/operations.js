@@ -81,6 +81,42 @@ math.forEach((name, i) => define(10009 + i, name, 'oii'))
 define(10021, 'Not', 'oi')
 define(10022, 'UnitConversion', 'oi', { Multiplier: f, Adder: f })
 define(10023, 'Condition', (_, child) => 'i' + child, {}, { child: 'Child' })
+define(10024, 'SquareRoot', 'oi')
+define(10025, 'Hysteresis', 'oiii')
+define(10026, 'SlewRate', 'oiiii')
+define(10027, 'Integrator', 'oiiiiii')
+define(10028, 'ExponentialFilter', 'oiii')
+define(10029, 'Derivative', 'oii')
+define(10030, 'PID', 'oiiiiiiii')
+define(10031, 'WeightedDerivative', 'oii', { SampleCount: u16 }, {
+    keys: ['TimeAxis', 'Weights'],
+    decode(c, r) {
+        const points = r.read(u16)
+        c.TimeAxis = r.array(f, points)
+        c.Weights = r.array(f, points)
+    },
+    encode(c, put) {
+        if (!c.SampleCount) throw new Error('Expected positive SampleCount')
+        const times = list(c.TimeAxis, 'TimeAxis')
+        const weights = list(c.Weights, 'Weights')
+        if (times.length !== weights.length) throw new Error('TimeAxis and Weights must match')
+        put(u16, times.length)
+        let previous = -1
+        for (const time of times) {
+            const seconds = Math.fround(time)
+            if (time < 0 || !(seconds > previous)) throw new Error('Expected strictly increasing nonnegative TimeAxis')
+            put(f, time)
+            previous = seconds
+        }
+        let total = 0
+        for (const weight of weights) {
+            if (weight < 0) throw new Error('Derivative weights must be nonnegative')
+            put(f, weight)
+            total = Math.fround(total + Math.fround(weight))
+        }
+        if (!(total > 0 && Number.isFinite(total))) throw new Error('Expected a positive finite weight sum')
+    }
+})
 
 const pin = { Pin: u16 }
 const pwm = { Pin: u16, MinFrequency: u16 }
@@ -210,6 +246,16 @@ define(20033, 'CreateISOTPService', '', { ServiceId: u32 }, {
     encode(c, put, writer) {
         put(u32, canId(c.Bus, c.ListenId, writer.big))
         put(u32, canId(c.Bus, c.TransmitId, writer.big))
+    }
+})
+
+define(20035, 'DeltaTime', 'oi', {}, {
+    keys: ['Period'],
+    decode(c, r) { c.Period = r.read(f) },
+    encode(c, put) {
+        const period = c.Period ?? 0
+        if (!Number.isFinite(period) || period < 0) throw new Error('Invalid Period')
+        put(f, period)
     }
 })
 

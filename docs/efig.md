@@ -143,6 +143,86 @@ configuration fields and bindings. In a signature `o` means a return and
 `i` means an input. The parser and GUI both feed the same compiler. The ECU
 only reads the resulting binary.
 
+## Timing and feedback
+
+[Controls.efig](../examples/Controls.efig) runs a simulated speed trace without
+driving pins. Run `npm run efig -- validate examples/Controls.efig` to check it.
+
+Read the timer once per sample group and share the tick across periods.
+
+```efig
+CurrentTick = GetTick()
+DeltaTime5ms = DeltaTime { Period: 0.005 }(CurrentTick)
+DeltaTime10ms = DeltaTime { Period: 0.010 }(CurrentTick)
+```
+
+Each `DeltaTime` returns zero on its first call, even on a deadline. Like
+`Interval`, it schedules deadlines at half a period from tick zero and every
+period thereafter. The 5 ms clock above targets 2.5, 7.5 and 12.5 ms, while
+the 10 ms clock targets 5, 15 and 25 ms. Half ticks round down.
+
+Between deadlines the result is zero. On a due call the result is actual
+elapsed seconds since initialization or the last accepted update. A late
+call skips missed deadlines and leaves the next deadline on the original
+schedule. If less than half a period has elapsed, the operation skips that
+deadline and carries the time forward. In older IR, rename `MinimumPeriod`
+to `Period`. The period is now a target cadence, so an update may be shorter.
+
+`DeltaTime(CurrentTick)` accepts every tick change. Unsigned subtraction
+handles a timer rollover when the interval is shorter than one full timer
+cycle. For an event-driven group, supply its capture tick or read a fresh tick
+inside the group.
+
+Programs using the earlier two-output `DeltaTime` must split the call as
+shown above and recompile for the updated firmware.
+
+| Operation | Behavior |
+|---|---|
+| `SlewRate(target, rise, fall, dt)` | Starts at the first finite target. Rise and fall are positive magnitudes in units per second. |
+| `Integrator(input, gain, min, max, dt, reset)` | Adds `input * gain * dt` and clamps the stored sum. Reset holds the sum at zero within the limits. |
+| `ExponentialFilter(input, tau, dt)` | Starts at the first finite input and moves by `dt / (tau + dt)` of the remaining difference. The time constant is in seconds. Zero bypasses filtering on accepted samples. |
+| `Derivative(input, dt)` | Returns the change from the previous accepted sample per second. The first rate is zero. A nonfinite input clears the history. |
+| [`WeightedDerivative`](#weighted-derivative) | Averages slopes from the current measurement to earlier measurements using a weight curve indexed by sample age. |
+| `PID(P, I, D, Kp, Ki, Kd, min, max)` | Clamps `Kp * P + Ki * I + Kd * D`. Supply the three terms independently. For derivative on measurement, use a negative D gain with target minus measurement as the error. |
+
+Keep a dedicated output variable for each slew limiter, integrator, filter and
+derivative. Their outputs hold the last result between samples. At zero
+`dt`, an integrator still honors reset and limits. The PID sum has no memory.
+Set integrator bounds separately and use its reset input or gate integration
+when needed. Clamping the final sum alone cannot prevent integral windup.
+
+### Weighted derivative
+
+To smooth the D term in Controls.efig, replace the `SpeedRate` line with
+
+```efig
+SpeedRate = WeightedDerivative {
+    SampleCount: 16,
+    TimeAxis: [0, 0.005, 0.010, 0.020],
+    Weights: [1, 4, 2, 0]
+}(Filtered, DeltaTime5ms)
+```
+
+Each slope is the change from a past measurement to the current one divided
+by its age in seconds. The operation sums the actual intervals back to each
+sample, linearly interpolates its weight, and returns the weighted mean of
+the slopes. In this example a 7.5 ms sample has weight 3. Outside the axis
+the nearest endpoint weight applies, so samples aged 20 ms or more here
+have zero weight. The result is zero if no available sample has weight.
+
+`TimeAxis` and `Weights` must have the same nonzero length. Times must be
+finite, nonnegative and strictly increasing as 32-bit floats. Weights must
+be finite and nonnegative with a positive finite sum. `SampleCount` is the
+maximum number of past measurements retained. Each consumes eight bytes in
+the state arena, so the example allocates 128 bytes for history.
+
+For angle-based sampling, run the calculation once per new measurement
+and pass the seconds since the preceding measurement. Size the history for
+the fastest expected sampling rate. At 1 ms intervals, covering 20 ms
+requires 20 past samples even with only four curve points. A nonfinite
+signal clears the history. After the initial sample, a zero or invalid
+`dt` holds the output and history.
+
 ## Generating a program from the editor
 
 The editor saves the full project with `saveValue`. Its smaller `value` contains

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { ungzip } from 'pako'
 import { parse, parseFiles, parseVariableMetadata } from '../src/IR/parser.js'
 import { printFiles } from '../src/IR/printer.js'
@@ -40,6 +41,73 @@ test('standalone IR includes declarations, external data, comments and a shared 
     const metadata = parseVariableMetadata(ungzip(new Uint8Array(binary, stats.configBytes + 4, stats.metadataBytes - 8), { to: 'string' }))
     assert.deepEqual(metadata.RPM, { type: 'float', unit: 'RPM', id: 1 })
     assert.equal(metadata.VariableIncrement, 7)
+})
+
+test('SquareRoot round trips as a unary operation without configuration', () => {
+    const program = parse(`target E78
+        PressureRatio
+        on Loop { FlowRatio = SquareRoot(PressureRatio) }`)
+    roundTrip(program)
+    const { binary, stats } = assemble(program)
+    const view = new DataView(binary)
+    const ids = Array.from({ length: stats.distinctOperations }, (_, i) => view.getUint32(24 + i * 4))
+    assert.ok(ids.includes(10024))
+})
+
+test('Hysteresis binds the previous state only through its output', () => {
+    const program = parse(`target E78
+        CoolantTemperature
+        FanEnabled:bool
+        on Loop { FanEnabled = Hysteresis(CoolantTemperature, 90, 95) }`)
+    roundTrip(program)
+    const decoded = decompile(compile(program))
+    const call = decoded.blocks.find(block => block.phase === 2).body[0]
+    assert.equal(call.operation, 'Hysteresis')
+    assert.deepEqual(call.outputs, ['FanEnabled'])
+    assert.equal(call.inputs.length, 3)
+    assert.equal(call.inputs[0], 'CoolantTemperature')
+    assert.ok(!call.inputs.includes('FanEnabled'))
+})
+
+test('timed control operations round trip with independent PID terms', () => {
+    const source = readFileSync(new URL('../examples/Controls.efig', import.meta.url), 'utf8')
+    const program = parse(source)
+    roundTrip(program)
+    const calls = decompile(compile(program)).blocks.find(block => block.phase === 2).body
+    assert.equal(calls.filter(call => call.operation === 'GetTick').length, 1)
+    const clocks = calls.filter(call => call.operation === 'DeltaTime')
+    assert.deepEqual(clocks.map(call => call.inputs), [['CurrentTick'], ['CurrentTick']])
+    assert.deepEqual(clocks.map(call => call.outputs), [['DeltaTime5ms'], ['DeltaTime10ms']])
+    assert.deepEqual(clocks.map(call => call.config.Period), [0.005, 0.01])
+    assert.deepEqual(calls.find(call => call.operation === 'Derivative').inputs, ['Filtered', 'DeltaTime5ms'])
+    assert.deepEqual(calls.find(call => call.operation === 'PID').inputs.slice(0, 3),
+        ['Error', 'AccumulatedError', 'SpeedRate'])
+    roundTrip(parse('target E78\ntick:tick\non Loop { dt = DeltaTime(tick) }'))
+    assert.throws(() => compile(parse('target E78\non Loop { tick, dt = DeltaTime() }')), /Expected 1 outputs and 1 inputs/)
+    assert.throws(() => compile(parse('target E78\ntick:tick\non Loop { dt = DeltaTime { Period: -1 }(tick) }')), /Invalid Period/)
+    assert.throws(() => compile(parse('target E78\ntick:tick\non Loop { dt = DeltaTime { MinimumPeriod: 1 }(tick) }')), /Unknown config field/)
+})
+
+test('WeightedDerivative keeps its sample capacity independent of its time curve', () => {
+    const program = config => parse(`target E78
+        Speed
+        dt
+        on Loop { Rate = WeightedDerivative { ${config} }(Speed, dt) }`)
+    const example = program('SampleCount: 16, TimeAxis: [0, 0.005, 0.02], Weights: [0, 0.5, 2]')
+    roundTrip(example)
+    const call = decompile(compile(example)).blocks[0].body[0]
+    assert.equal(call.config.SampleCount, 16)
+    assert.deepEqual(call.config.TimeAxis, [0, 0.005, 0.02])
+    assert.deepEqual(call.config.Weights, [0, 0.5, 2])
+    assert.deepEqual(call.inputs, ['Speed', 'dt'])
+    assert.deepEqual(call.outputs, ['Rate'])
+    assert.throws(() => compile(program('Weights: [1]')), /SampleCount/)
+    assert.throws(() => compile(program('SampleCount: 1, Weights: [1]')), /TimeAxis/)
+    assert.throws(() => compile(program('SampleCount: 0, TimeAxis: [0], Weights: [1]')), /SampleCount/)
+    for (const times of ['', '0', '-1, 0', '0.2, 0.1', '1, 1.000000001'])
+        assert.throws(() => compile(program(`SampleCount: 8, TimeAxis: [${times}], Weights: [1, 2]`)), /TimeAxis/)
+    for (const weights of ['', '0, 0', '-1, 2', '3e38, 3e38'])
+        assert.throws(() => compile(program(`SampleCount: 8, TimeAxis: [0, 1], Weights: [${weights}]`)), /weight/i)
 })
 
 test('condition places its predicate before the returned variable', () => {
